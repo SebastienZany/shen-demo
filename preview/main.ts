@@ -124,9 +124,10 @@ const materials: Record<MaterialMode, THREE.Material> = {
 
 let shenMesh: THREE.Mesh | undefined;
 let geometry: THREE.BufferGeometry | undefined;
-let weldMap: Uint32Array | undefined;
-let spareBuffer: Float32Array | undefined;
+let sparePosBuffer: Float32Array | undefined;
+let spareNormBuffer: Float32Array | undefined;
 let workerBusy = false;
+let draggingPillar = false;
 let currentPos = new THREE.Vector3();
 let prevPos = new THREE.Vector3();
 let hasPrevPos = false;
@@ -154,44 +155,6 @@ function pushSettings(): void {
   worker.postMessage({ type: 'settings', settings });
 }
 
-/** Computes smooth vertex normals welded across UV seams so no seam lines appear. */
-function computeWeldedNormals(geom: THREE.BufferGeometry, weld: Uint32Array): void {
-  geom.computeVertexNormals();
-  const n = geom.attributes.normal as THREE.BufferAttribute;
-  const arr = n.array as Float32Array;
-  const count = weld.length;
-  // Accumulate duplicates into their canonical welded vertex
-  for (let i = 0; i < count; i++) {
-    const canon = weld[i]!;
-    if (canon !== i) {
-      arr[canon * 3]! += arr[i * 3]!;
-      arr[canon * 3 + 1]! += arr[i * 3 + 1]!;
-      arr[canon * 3 + 2]! += arr[i * 3 + 2]!;
-    }
-  }
-  for (let i = 0; i < count; i++) {
-    const canon = weld[i]!;
-    if (canon === i) {
-      const x = arr[i * 3]!;
-      const y = arr[i * 3 + 1]!;
-      const z = arr[i * 3 + 2]!;
-      const len = Math.hypot(x, y, z) || 1;
-      arr[i * 3] = x / len;
-      arr[i * 3 + 1] = y / len;
-      arr[i * 3 + 2] = z / len;
-    }
-  }
-  for (let i = 0; i < count; i++) {
-    const canon = weld[i]!;
-    if (canon !== i) {
-      arr[i * 3] = arr[canon * 3]!;
-      arr[i * 3 + 1] = arr[canon * 3 + 1]!;
-      arr[i * 3 + 2] = arr[canon * 3 + 2]!;
-    }
-  }
-  n.needsUpdate = true;
-}
-
 worker.onmessage = (event: MessageEvent) => {
   const msg = event.data;
   if (msg.type === 'error') {
@@ -201,17 +164,18 @@ worker.onmessage = (event: MessageEvent) => {
 
   if (msg.type === 'ready') {
     const vertices = msg.vertices as Float32Array;
+    const normals = msg.normals as Float32Array;
     const index = msg.index as Uint32Array;
     const uv = msg.uv as Float32Array;
-    weldMap = msg.weld as Uint32Array;
 
     geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
+    geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
     geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     geometry.setIndex(new THREE.BufferAttribute(index, 1));
-    computeWeldedNormals(geometry, weldMap);
 
-    spareBuffer = new Float32Array(vertices.length);
+    sparePosBuffer = new Float32Array(vertices.length);
+    spareNormBuffer = new Float32Array(normals.length);
 
     shenMesh = new THREE.Mesh(geometry, materials.nacre);
     shenMesh.castShadow = true;
@@ -232,16 +196,18 @@ worker.onmessage = (event: MessageEvent) => {
     return;
   }
 
-  if (msg.type === 'frame' && geometry && weldMap) {
+  if (msg.type === 'frame' && geometry) {
     workerBusy = false;
-    const incoming = msg.vertices as Float32Array;
+    const incomingPos = msg.vertices as Float32Array;
+    const incomingNorm = msg.normals as Float32Array;
     const posAttr = geometry.attributes.position as THREE.BufferAttribute;
-    const oldBuf = posAttr.array as Float32Array;
-    posAttr.array = incoming;
+    const normAttr = geometry.attributes.normal as THREE.BufferAttribute;
+    sparePosBuffer = posAttr.array as Float32Array;
+    spareNormBuffer = normAttr.array as Float32Array;
+    posAttr.array = incomingPos;
+    normAttr.array = incomingNorm;
     posAttr.needsUpdate = true;
-    spareBuffer = oldBuf;
-
-    computeWeldedNormals(geometry, weldMap);
+    normAttr.needsUpdate = true;
 
     const [px, py, pz] = msg.position as Vec3;
     currentPos.set(px, py, pz);
@@ -258,6 +224,12 @@ worker.onmessage = (event: MessageEvent) => {
     }
     prevPos.copy(currentPos);
     hasPrevPos = true;
+
+    // Sync visible pillar to the exact rate-limited position Shen feels
+    if (msg.pillarAt) {
+      const [ox, oy, oz] = msg.pillarAt as Vec3;
+      pillarMesh.position.set(ox, oy, oz);
+    }
 
     // Keep directional shadow frustum centered on Shen
     sun.position.set(currentPos.x + 6, currentPos.y + 9, currentPos.z + 5);
@@ -284,9 +256,13 @@ function updateCursorTarget(clientX: number, clientY: number): void {
   pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
   raycaster.setFromCamera(pointer, camera);
 
-  const camDir = new THREE.Vector3();
-  camera.getWorldDirection(camDir);
-  dragPlane.setFromNormalAndCoplanarPoint(camDir, currentPos);
+  if (interactionMode === 'pillar') {
+    dragPlane.setFromNormalAndCoplanarPoint(new THREE.Vector3(0, 1, 0), currentPos);
+  } else {
+    const camDir = new THREE.Vector3();
+    camera.getWorldDirection(camDir);
+    dragPlane.setFromNormalAndCoplanarPoint(camDir, currentPos);
+  }
   if (!raycaster.ray.intersectPlane(dragPlane, hitPoint)) return;
 
   const target: Vec3 = [hitPoint.x, hitPoint.y, hitPoint.z];
@@ -299,7 +275,6 @@ function updateCursorTarget(clientX: number, clientY: number): void {
     targetMarker.visible = true;
     (settings as { reachTarget?: Vec3 }).reachTarget = target;
   } else if (interactionMode === 'pillar') {
-    pillarMesh.position.set(hitPoint.x, currentPos.y, hitPoint.z);
     pillarMesh.visible = true;
     (settings as { pillar?: SimSettings['pillar'] }).pillar = {
       at: [hitPoint.x, currentPos.y, hitPoint.z],
@@ -310,8 +285,30 @@ function updateCursorTarget(clientX: number, clientY: number): void {
   pushSettings();
 }
 
+canvas.addEventListener('pointerdown', (e) => {
+  if (interactionMode === 'pillar' && e.button === 0) {
+    draggingPillar = true;
+    controls.enabled = false;
+    updateCursorTarget(e.clientX, e.clientY);
+  }
+});
+
+window.addEventListener('pointerup', () => {
+  if (draggingPillar) {
+    draggingPillar = false;
+    controls.enabled = true;
+  }
+});
+
+window.addEventListener('pointercancel', () => {
+  if (draggingPillar) {
+    draggingPillar = false;
+    controls.enabled = true;
+  }
+});
+
 canvas.addEventListener('pointermove', (e) => {
-  if (interactionMode === 'look' || interactionMode === 'reach' || (interactionMode === 'pillar' && e.buttons === 1)) {
+  if (interactionMode === 'look' || interactionMode === 'reach' || draggingPillar) {
     updateCursorTarget(e.clientX, e.clientY);
   }
 });
@@ -448,10 +445,12 @@ function tick(now: number): void {
 
   if (shenMesh && !workerBusy) {
     workerBusy = true;
-    if (spareBuffer) {
-      const transfer = spareBuffer;
-      spareBuffer = undefined;
-      worker.postMessage({ type: 'step', dt, buffer: transfer }, [transfer.buffer]);
+    if (sparePosBuffer && spareNormBuffer) {
+      const posBuf = sparePosBuffer;
+      const normBuf = spareNormBuffer;
+      sparePosBuffer = undefined;
+      spareNormBuffer = undefined;
+      worker.postMessage({ type: 'step', dt, posBuffer: posBuf, normBuffer: normBuf }, [posBuf.buffer, normBuf.buffer]);
     } else {
       worker.postMessage({ type: 'step', dt });
     }

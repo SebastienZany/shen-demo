@@ -29,10 +29,17 @@ type Incoming =
   | { readonly type: 'init'; readonly baseUrl: string }
   | { readonly type: 'settings'; readonly settings: SimSettings }
   | { readonly type: 'resetSculpture' }
-  | { readonly type: 'step'; readonly dt: number; readonly buffer?: Float32Array<ArrayBuffer> };
+  | {
+      readonly type: 'step';
+      readonly dt: number;
+      readonly posBuffer?: Float32Array<ArrayBuffer>;
+      readonly normBuffer?: Float32Array<ArrayBuffer>;
+    };
 
 const DEG = Math.PI / 180;
 const LENGTH_M = 4;
+/** Max pillar glide speed in body-lengths per scaled second (keeps collisions smooth without solver stalls). */
+const PILLAR_PACE = 0.12;
 
 let creature: Creature | undefined;
 let shen: Shen | undefined;
@@ -50,6 +57,61 @@ let settings: SimSettings = {
   drifts: 1,
 };
 let autoTime = 0;
+let pillarPos: [number, number, number] | undefined;
+
+/** Computes smooth vertex normals welded across UV seams directly inside the worker thread. */
+function computeWeldedNormals(
+  positions: Float32Array,
+  index: Uint32Array,
+  weld: Uint32Array,
+  out: Float32Array,
+): void {
+  out.fill(0);
+  const triCount = index.length;
+  for (let t = 0; t < triCount; t += 3) {
+    const a = index[t]! * 3;
+    const b = index[t + 1]! * 3;
+    const c = index[t + 2]! * 3;
+    const ax = positions[a]!, ay = positions[a + 1]!, az = positions[a + 2]!;
+    const ux = positions[b]! - ax, uy = positions[b + 1]! - ay, uz = positions[b + 2]! - az;
+    const vx = positions[c]! - ax, vy = positions[c + 1]! - ay, vz = positions[c + 2]! - az;
+    const nx = uy * vz - uz * vy;
+    const ny = uz * vx - ux * vz;
+    const nz = ux * vy - uy * vx;
+    out[a]! += nx; out[a + 1]! += ny; out[a + 2]! += nz;
+    out[b]! += nx; out[b + 1]! += ny; out[b + 2]! += nz;
+    out[c]! += nx; out[c + 1]! += ny; out[c + 2]! += nz;
+  }
+  const vCount = weld.length;
+  for (let i = 0; i < vCount; i++) {
+    const canon = weld[i]!;
+    if (canon !== i) {
+      const ci = canon * 3, ii = i * 3;
+      out[ci]! += out[ii]!;
+      out[ci + 1]! += out[ii + 1]!;
+      out[ci + 2]! += out[ii + 2]!;
+    }
+  }
+  for (let i = 0; i < vCount; i++) {
+    if (weld[i]! === i) {
+      const ii = i * 3;
+      const x = out[ii]!, y = out[ii + 1]!, z = out[ii + 2]!;
+      const inv = 1 / (Math.hypot(x, y, z) || 1);
+      out[ii] = x * inv;
+      out[ii + 1] = y * inv;
+      out[ii + 2] = z * inv;
+    }
+  }
+  for (let i = 0; i < vCount; i++) {
+    const canon = weld[i]!;
+    if (canon !== i) {
+      const ci = canon * 3, ii = i * 3;
+      out[ii] = out[ci]!;
+      out[ii + 1] = out[ci + 1]!;
+      out[ii + 2] = out[ci + 2]!;
+    }
+  }
+}
 
 function applyControls(s: Shen, cfg: SimSettings, dt: number): void {
   const swing = cfg.swingDeg * DEG;
@@ -68,7 +130,23 @@ function applyControls(s: Shen, cfg: SimSettings, dt: number): void {
   };
 
   if (cfg.pillar) {
-    const [px, py, pz] = cfg.pillar.at;
+    const [tx, ty, tz] = cfg.pillar.at;
+    if (!pillarPos) {
+      pillarPos = [tx, ty, tz];
+    } else {
+      const dx = tx - pillarPos[0];
+      const dy = ty - pillarPos[1];
+      const dz = tz - pillarPos[2];
+      const dist = Math.hypot(dx, dy, dz);
+      const maxMove = (PILLAR_PACE * s.lengthM * dt) / s.scaledS;
+      if (dist > 1e-6) {
+        const share = Math.min(1, maxMove / dist);
+        pillarPos[0] += dx * share;
+        pillarPos[1] += dy * share;
+        pillarPos[2] += dz * share;
+      }
+    }
+    const [px, py, pz] = pillarPos;
     const halfH = cfg.pillar.height / 2;
     const collider: Collider = {
       id: 'pillar',
@@ -80,6 +158,7 @@ function applyControls(s: Shen, cfg: SimSettings, dt: number): void {
     };
     s.colliders = [collider];
   } else {
+    pillarPos = undefined;
     s.colliders = [];
   }
 
@@ -96,11 +175,7 @@ function applyControls(s: Shen, cfg: SimSettings, dt: number): void {
 
   s.controls.look = cfg.lookTarget;
   if (cfg.reachTarget) {
-    s.controls.reach = [
-      { limbs: ['arm1, left', 'arm2, left', 'feeler, left'], at: cfg.reachTarget },
-    ];
-  } else if (cfg.pillar) {
-    s.controls.reach = undefined;
+    s.controls.reach = [{ limbs: ['arm1, left', 'arm2, left', 'feeler, left'], at: cfg.reachTarget }];
   } else {
     s.controls.reach = undefined;
   }
@@ -119,22 +194,25 @@ self.onmessage = async (event: MessageEvent<Incoming>) => {
       creature = unpackCreature(head, bin);
       shen = new Shen(creature, { lengthM: LENGTH_M, seed: 1, begins: 'sculpture' });
 
-      const vertices = shen.vertices([0, 0, 0]);
+      const vertices = new Float32Array(creature.position.length);
+      const normals = new Float32Array(creature.position.length);
+      shen.vertices([0, 0, 0], vertices);
+      computeWeldedNormals(vertices, creature.index, creature.weld, normals);
+
       const index = new Uint32Array(creature.index);
       const uv = new Float32Array(creature.uv);
-      const weld = new Uint32Array(creature.weld);
       self.postMessage(
         {
           type: 'ready',
           vertices,
+          normals,
           index,
           uv,
-          weld,
           position: shen.position,
           heading: shen.heading,
           lengthM: shen.lengthM,
         },
-        [vertices.buffer, index.buffer, uv.buffer, weld.buffer],
+        [vertices.buffer, normals.buffer, index.buffer, uv.buffer],
       );
     } catch (error) {
       self.postMessage({ type: 'error', message: error instanceof Error ? error.message : String(error) });
@@ -146,49 +224,65 @@ self.onmessage = async (event: MessageEvent<Incoming>) => {
 
   if (msg.type === 'settings') {
     settings = msg.settings;
+    if (!settings.pillar) pillarPos = undefined;
     return;
   }
 
   if (msg.type === 'resetSculpture') {
     autoTime = 0;
+    pillarPos = undefined;
     shen.standAsSculpture();
-    const out = new Float32Array(creature.position.length);
-    shen.vertices([0, 0, 0], out);
+    const vertices = new Float32Array(creature.position.length);
+    const normals = new Float32Array(creature.position.length);
+    shen.vertices([0, 0, 0], vertices);
+    computeWeldedNormals(vertices, creature.index, creature.weld, normals);
     self.postMessage(
       {
         type: 'frame',
-        vertices: out,
+        vertices,
+        normals,
         position: shen.position,
         heading: shen.heading,
         speed: Math.hypot(...shen.speed),
+        pillarAt: pillarPos ? [...pillarPos] : undefined,
         stepMs: 0,
       },
-      [out.buffer],
+      [vertices.buffer, normals.buffer],
     );
     return;
   }
 
   if (msg.type === 'step') {
     const t0 = performance.now();
+    const dt = Math.min(msg.dt, 1 / 30);
     if (!settings.paused) {
-      applyControls(shen, settings, msg.dt);
-      shen.stepSimulation(Math.min(msg.dt, 0.05), 3);
+      applyControls(shen, settings, dt);
+      // Cap at 1 physics substep per tick to prevent collision spiral-of-death stutters
+      shen.stepSimulation(dt, 1);
     }
-    const out = msg.buffer && msg.buffer.length === creature.position.length
-      ? msg.buffer
-      : new Float32Array(creature.position.length);
-    shen.vertices([0, 0, 0], out);
+    const vertices =
+      msg.posBuffer && msg.posBuffer.length === creature.position.length
+        ? msg.posBuffer
+        : new Float32Array(creature.position.length);
+    const normals =
+      msg.normBuffer && msg.normBuffer.length === creature.position.length
+        ? msg.normBuffer
+        : new Float32Array(creature.position.length);
+    shen.vertices([0, 0, 0], vertices);
+    computeWeldedNormals(vertices, creature.index, creature.weld, normals);
     const stepMs = performance.now() - t0;
     self.postMessage(
       {
         type: 'frame',
-        vertices: out,
+        vertices,
+        normals,
         position: shen.position,
         heading: shen.heading,
         speed: Math.hypot(...shen.speed),
+        pillarAt: pillarPos ? [...pillarPos] : undefined,
         stepMs,
       },
-      [out.buffer],
+      [vertices.buffer, normals.buffer],
     );
   }
 };
