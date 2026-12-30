@@ -124,11 +124,16 @@ const materials: Record<MaterialMode, THREE.Material> = {
 
 let shenMesh: THREE.Mesh | undefined;
 let geometry: THREE.BufferGeometry | undefined;
+// Triple-buffered worker snapshots (prev -> curr) interpolated into geometry's render attributes
+let prevPosBuf: Float32Array | undefined;
+let currPosBuf: Float32Array | undefined;
 let sparePosBuffer: Float32Array | undefined;
+let prevNormBuf: Float32Array | undefined;
+let currNormBuf: Float32Array | undefined;
 let spareNormBuffer: Float32Array | undefined;
 let workerBusy = false;
 let draggingPillar = false;
-// Two-frame GPU morph interpolation state (prev -> curr at 0..1 on every render frame)
+// Two-frame interpolation state (prev -> curr at 0..1 on every render frame)
 let prevBodyPos = new THREE.Vector3();
 let currBodyPos = new THREE.Vector3();
 let lastRenderPos = new THREE.Vector3();
@@ -139,6 +144,7 @@ let hasPillarPos = false;
 let frameReceivedAt = performance.now();
 let lastWorkerSentAt = performance.now();
 let workerIntervalMs = 20;
+let lastBlend = -1;
 let simStepMs = 0;
 let simHz = 0;
 let simFrames = 0;
@@ -178,21 +184,20 @@ worker.onmessage = (event: MessageEvent) => {
     const index = msg.index as Uint32Array;
     const uv = msg.uv as Float32Array;
 
-    // Use Three.js native morph targets (morphTargetsRelative = false) for 0ms-CPU GPU interpolation
+    prevPosBuf = vertices.slice();
+    currPosBuf = vertices;
+    sparePosBuffer = new Float32Array(vertices.length);
+    prevNormBuf = normals.slice();
+    currNormBuf = normals;
+    spareNormBuffer = new Float32Array(normals.length);
+
     geometry = new THREE.BufferGeometry();
-    geometry.morphTargetsRelative = false;
     geometry.setAttribute('position', new THREE.BufferAttribute(vertices.slice(), 3));
     geometry.setAttribute('normal', new THREE.BufferAttribute(normals.slice(), 3));
-    geometry.morphAttributes.position = [new THREE.BufferAttribute(vertices, 3)];
-    geometry.morphAttributes.normal = [new THREE.BufferAttribute(normals, 3)];
     geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     geometry.setIndex(new THREE.BufferAttribute(index, 1));
 
-    sparePosBuffer = new Float32Array(vertices.length);
-    spareNormBuffer = new Float32Array(normals.length);
-
     shenMesh = new THREE.Mesh(geometry, materials.nacre);
-    shenMesh.morphTargetInfluences = [1];
     shenMesh.castShadow = true;
     shenMesh.receiveShadow = true;
     shenMesh.frustumCulled = false;
@@ -212,41 +217,51 @@ worker.onmessage = (event: MessageEvent) => {
     return;
   }
 
-  if (msg.type === 'frame' && geometry && shenMesh) {
+  if (msg.type === 'frame' && geometry && shenMesh && prevPosBuf && currPosBuf && prevNormBuf && currNormBuf) {
     const now = performance.now();
-    const dtMs = Math.max(8, Math.min(120, now - frameReceivedAt));
-    workerIntervalMs = workerIntervalMs * 0.7 + dtMs * 0.3;
+    const isReset = Boolean(msg.reset);
+    if (!isReset) {
+      const dtMs = Math.max(8, Math.min(120, now - frameReceivedAt));
+      workerIntervalMs = workerIntervalMs * 0.7 + dtMs * 0.3;
+      simFrames++;
+    }
     frameReceivedAt = now;
-    simFrames++;
+    lastBlend = -1;
     workerBusy = false;
 
     const incomingPos = msg.vertices as Float32Array;
     const incomingNorm = msg.normals as Float32Array;
-    const prevPosAttr = geometry.attributes.position as THREE.BufferAttribute;
-    const prevNormAttr = geometry.attributes.normal as THREE.BufferAttribute;
-    const currPosAttr = geometry.morphAttributes.position![0] as THREE.BufferAttribute;
-    const currNormAttr = geometry.morphAttributes.normal![0] as THREE.BufferAttribute;
 
-    // Rotate 3 buffers: old prev -> spare (back to worker), old curr -> new prev, incoming -> new curr
-    sparePosBuffer = prevPosAttr.array as Float32Array;
-    spareNormBuffer = prevNormAttr.array as Float32Array;
-    prevPosAttr.array = currPosAttr.array;
-    prevNormAttr.array = currNormAttr.array;
-    currPosAttr.array = incomingPos;
-    currNormAttr.array = incomingNorm;
-    prevPosAttr.needsUpdate = true;
-    prevNormAttr.needsUpdate = true;
-    currPosAttr.needsUpdate = true;
-    currNormAttr.needsUpdate = true;
-    shenMesh.morphTargetInfluences![0] = 0;
+    if (isReset) {
+      prevPosBuf.set(incomingPos);
+      currPosBuf.set(incomingPos);
+      prevNormBuf.set(incomingNorm);
+      currNormBuf.set(incomingNorm);
+      sparePosBuffer = incomingPos;
+      spareNormBuffer = incomingNorm;
+    } else {
+      // Rotate 3 buffers: old prev -> spare (back to worker), old curr -> new prev, incoming -> new curr
+      sparePosBuffer = prevPosBuf;
+      spareNormBuffer = prevNormBuf;
+      prevPosBuf = currPosBuf;
+      prevNormBuf = currNormBuf;
+      currPosBuf = incomingPos;
+      currNormBuf = incomingNorm;
+    }
 
     const [px, py, pz] = msg.position as Vec3;
-    prevBodyPos.copy(currBodyPos);
-    currBodyPos.set(px, py, pz);
+    if (isReset) {
+      prevBodyPos.set(px, py, pz);
+      currBodyPos.set(px, py, pz);
+      lastRenderPos.set(px, py, pz);
+    } else {
+      prevBodyPos.copy(currBodyPos);
+      currBodyPos.set(px, py, pz);
+    }
 
     if (msg.pillarAt) {
       const [ox, oy, oz] = msg.pillarAt as Vec3;
-      if (!hasPillarPos) {
+      if (!hasPillarPos || isReset) {
         prevPillarPos.set(ox, oy, oz);
         currPillarPos.set(ox, oy, oz);
         hasPillarPos = true;
@@ -473,10 +488,24 @@ function tick(now: number): void {
     }
   }
 
-  if (shenMesh) {
-    // Smoothly interpolate mesh, camera follow, shadow frustum, and pillar on every render frame
+  if (shenMesh && geometry && prevPosBuf && currPosBuf && prevNormBuf && currNormBuf) {
+    // Smoothly interpolate mesh (~0.6ms), camera follow, shadow frustum, and pillar on every render frame
     const blend = settings.paused ? 1 : Math.min(1, (now - frameReceivedAt) / workerIntervalMs);
-    shenMesh.morphTargetInfluences![0] = blend;
+    if (blend !== lastBlend) {
+      lastBlend = blend;
+      const posAttr = geometry.attributes.position as THREE.BufferAttribute;
+      const normAttr = geometry.attributes.normal as THREE.BufferAttribute;
+      const outPos = posAttr.array as Float32Array;
+      const outNorm = normAttr.array as Float32Array;
+      const inv = 1 - blend;
+      const len = outPos.length;
+      for (let i = 0; i < len; i++) {
+        outPos[i] = prevPosBuf[i]! * inv + currPosBuf[i]! * blend;
+        outNorm[i] = prevNormBuf[i]! * inv + currNormBuf[i]! * blend;
+      }
+      posAttr.needsUpdate = true;
+      normAttr.needsUpdate = true;
+    }
 
     interpPos.lerpVectors(prevBodyPos, currBodyPos, blend);
     if (hasRenderPos) {

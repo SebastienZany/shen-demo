@@ -239,6 +239,7 @@ self.onmessage = async (event: MessageEvent<Incoming>) => {
     self.postMessage(
       {
         type: 'frame',
+        reset: true,
         vertices,
         normals,
         position: shen.position,
