@@ -18,7 +18,8 @@
         <div class="actions">
           <button id="btn-play" type="button">Pause</button>
           <button id="btn-sculpture" type="button">Sculpture Pose</button>
-          <button id="btn-auto" type="button" class="active">Auto Swim</button>
+          <button id="btn-hold" type="button">Hold Place</button>
+          <button id="btn-auto" type="button">Auto Swim</button>
           <select id="select-material" aria-label="Material">
             <option value="nacre" selected>Nacreous Pearl</option>
             <option value="dark">Dark Lacquer</option>
@@ -36,8 +37,19 @@
 
       <aside id="panel">
         <section>
+          <h3>Size (Froude Scale)</h3>
+          <label><span>Length</span><input id="ctl-length" type="range" min="0.602" max="3.2041" step="0.01" value="2" /><output id="val-length">100 m</output></label>
+          <div class="scale-presets">
+            <button type="button" class="scale-btn" data-length="4">4 m</button>
+            <button type="button" class="scale-btn active" data-length="100">100 m</button>
+            <button type="button" class="scale-btn" data-length="400">400 m</button>
+            <button type="button" class="scale-btn" data-length="1600">1.6 km</button>
+          </div>
+          <label><span>Speed</span><input id="ctl-speed" type="range" min="0.25" max="10" step="0.25" value="1" /><output id="val-speed">1.0×</output></label>
+        </section>
+        <section>
           <h3>Motion</h3>
-          <label><span>Pace</span><input id="ctl-pace" type="range" min="-0.5" max="1" step="0.02" value="0.6" /><output id="val-pace">0.60</output></label>
+          <label><span>Pace</span><input id="ctl-pace" type="range" min="-0.5" max="1" step="0.02" value="0.2" /><output id="val-pace">0.20</output></label>
           <label><span>Turn</span><input id="ctl-turn" type="range" min="-1" max="1" step="0.02" value="0" /><output id="val-turn">0.00</output></label>
           <label><span>Climb</span><input id="ctl-climb" type="range" min="-1" max="1" step="0.02" value="0" /><output id="val-climb">0.00</output></label>
         </section>
@@ -48,9 +60,9 @@
         </section>
         <section>
           <h3>Idle Motion</h3>
-          <label><span>Breath</span><input id="ctl-breath" type="range" min="0" max="2" step="0.05" value="0.35" /><output id="val-breath">0.35</output></label>
-          <label><span>Curls</span><input id="ctl-curls" type="range" min="0" max="2" step="0.05" value="1" /><output id="val-curls">1.00</output></label>
-          <label><span>Looks</span><input id="ctl-looks" type="range" min="0" max="2" step="0.05" value="1" /><output id="val-looks">1.00</output></label>
+          <label><span>Breath</span><input id="ctl-breath" type="range" min="0" max="2" step="0.05" value="0" /><output id="val-breath">0.00</output></label>
+          <label><span>Curls</span><input id="ctl-curls" type="range" min="0" max="2" step="0.05" value="0.65" /><output id="val-curls">0.65</output></label>
+          <label><span>Looks</span><input id="ctl-looks" type="range" min="0" max="2" step="0.05" value="0" /><output id="val-looks">0.00</output></label>
           <label><span>Drift</span><input id="ctl-drifts" type="range" min="0" max="2" step="0.05" value="1" /><output id="val-drifts">1.00</output></label>
         </section>
         <p class="hint">Drag to orbit · Scroll to zoom · Right-drag to pan · Space to pause</p>

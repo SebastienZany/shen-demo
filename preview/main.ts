@@ -153,15 +153,18 @@ let interactionMode: InteractionMode = 'orbit';
 
 const settings: SimSettings = {
   paused: false,
-  autoSwim: true,
-  pace: 0.6,
+  autoSwim: false,
+  holdPlace: false,
+  lengthM: 100,
+  timeScale: 1,
+  pace: 0.2,
   turn: 0,
   climb: 0,
   waves: 2.4,
   swingDeg: 66,
-  breath: 0.35,
-  curls: 1,
-  looks: 1,
+  breath: 0,
+  curls: 0.65,
+  looks: 0,
   drifts: 1,
 };
 
@@ -353,6 +356,7 @@ canvas.addEventListener('pointermove', (e) => {
 // Wire up UI controls
 const btnPlay = document.getElementById('btn-play') as HTMLButtonElement;
 const btnSculpture = document.getElementById('btn-sculpture') as HTMLButtonElement;
+const btnHold = document.getElementById('btn-hold') as HTMLButtonElement;
 const btnAuto = document.getElementById('btn-auto') as HTMLButtonElement;
 const selectMaterial = document.getElementById('select-material') as HTMLSelectElement;
 const selectMode = document.getElementById('select-mode') as HTMLSelectElement;
@@ -376,9 +380,21 @@ btnSculpture.addEventListener('click', () => {
   worker.postMessage({ type: 'resetSculpture' });
 });
 
-btnAuto.addEventListener('click', () => {
-  (settings as { autoSwim: boolean }).autoSwim = !settings.autoSwim;
+btnHold.addEventListener('click', () => {
+  const next = !settings.holdPlace;
+  (settings as { holdPlace: boolean; autoSwim: boolean }).holdPlace = next;
+  if (next) (settings as { autoSwim: boolean }).autoSwim = false;
+  btnHold.classList.toggle('active', settings.holdPlace);
   btnAuto.classList.toggle('active', settings.autoSwim);
+  pushSettings();
+});
+
+btnAuto.addEventListener('click', () => {
+  const next = !settings.autoSwim;
+  (settings as { autoSwim: boolean; holdPlace: boolean }).autoSwim = next;
+  if (next) (settings as { holdPlace: boolean }).holdPlace = false;
+  btnAuto.classList.toggle('active', settings.autoSwim);
+  btnHold.classList.toggle('active', settings.holdPlace);
   pushSettings();
 });
 
@@ -422,19 +438,56 @@ function bindSlider(id: string, outId: string, format: (v: number) => string, on
   });
 }
 
+function formatLength(m: number): string {
+  return m >= 1000 ? `${(m / 1000).toFixed(2).replace(/\.?0+$/, '')} km` : `${Math.round(m)} m`;
+}
+
+const lengthSlider = document.getElementById('ctl-length') as HTMLInputElement;
+const lengthOut = document.getElementById('val-length') as HTMLOutputElement;
+const scaleButtons = [...document.querySelectorAll<HTMLButtonElement>('.scale-btn')];
+
+function setLengthM(m: number): void {
+  const clamped = Math.max(4, Math.min(1600, m));
+  (settings as { lengthM: number }).lengthM = clamped;
+  lengthSlider.value = Math.log10(clamped).toFixed(4);
+  lengthOut.textContent = formatLength(clamped);
+  for (const btn of scaleButtons) {
+    const target = Number(btn.dataset.length);
+    btn.classList.toggle('active', Math.abs(target - clamped) / target < 0.03);
+  }
+  pushSettings();
+}
+
+lengthSlider.addEventListener('input', () => {
+  setLengthM(Math.pow(10, Number(lengthSlider.value)));
+});
+for (const btn of scaleButtons) {
+  btn.addEventListener('click', () => setLengthM(Number(btn.dataset.length)));
+}
+
+bindSlider('ctl-speed', 'val-speed', (v) => `${v.toFixed(v % 1 === 0 ? 1 : 2)}×`, (v) => {
+  (settings as { timeScale: number }).timeScale = v;
+});
+
 bindSlider('ctl-pace', 'val-pace', (v) => v.toFixed(2), (v) => {
-  (settings as { autoSwim: boolean; pace: number }).autoSwim = false;
+  (settings as { autoSwim: boolean; holdPlace: boolean; pace: number }).autoSwim = false;
+  (settings as { holdPlace: boolean }).holdPlace = false;
   btnAuto.classList.remove('active');
+  btnHold.classList.remove('active');
   (settings as { pace: number }).pace = v;
 });
 bindSlider('ctl-turn', 'val-turn', (v) => v.toFixed(2), (v) => {
-  (settings as { autoSwim: boolean; turn: number }).autoSwim = false;
+  (settings as { autoSwim: boolean; holdPlace: boolean; turn: number }).autoSwim = false;
+  (settings as { holdPlace: boolean }).holdPlace = false;
   btnAuto.classList.remove('active');
+  btnHold.classList.remove('active');
   (settings as { turn: number }).turn = v;
 });
 bindSlider('ctl-climb', 'val-climb', (v) => v.toFixed(2), (v) => {
-  (settings as { autoSwim: boolean; climb: number }).autoSwim = false;
+  (settings as { autoSwim: boolean; holdPlace: boolean; climb: number }).autoSwim = false;
+  (settings as { holdPlace: boolean }).holdPlace = false;
   btnAuto.classList.remove('active');
+  btnHold.classList.remove('active');
   (settings as { climb: number }).climb = v;
 });
 bindSlider('ctl-waves', 'val-waves', (v) => v.toFixed(1), (v) => {
@@ -484,7 +537,8 @@ function tick(now: number): void {
     fpsFrames = 0;
     simFrames = 0;
     if (shenMesh) {
-      statusEl.textContent = `${displayedFps} fps · sim ${simHz} Hz (${simStepMs.toFixed(1)} ms) · ${currentSpeed.toFixed(2)} m/s`;
+      const slowdown = Math.sqrt(settings.lengthM / 4);
+      statusEl.textContent = `${displayedFps} fps · ${formatLength(settings.lengthM)} (${slowdown.toFixed(1)}× slower) · ${currentSpeed.toFixed(1)} m/s`;
     }
   }
 

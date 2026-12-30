@@ -11,6 +11,9 @@ import {
 export interface SimSettings {
   readonly paused: boolean;
   readonly autoSwim: boolean;
+  readonly holdPlace: boolean;
+  readonly lengthM: number;
+  readonly timeScale: number;
   readonly pace: number;
   readonly turn: number;
   readonly climb: number;
@@ -45,19 +48,25 @@ let creature: Creature | undefined;
 let shen: Shen | undefined;
 let settings: SimSettings = {
   paused: false,
-  autoSwim: true,
-  pace: 0.6,
+  autoSwim: false,
+  holdPlace: false,
+  lengthM: 100,
+  timeScale: 1,
+  pace: 0.2,
   turn: 0,
   climb: 0,
   waves: 2.4,
   swingDeg: 66,
-  breath: 0.35,
-  curls: 1,
-  looks: 1,
+  breath: 0,
+  curls: 0.65,
+  looks: 0,
   drifts: 1,
 };
 let autoTime = 0;
 let pillarPos: [number, number, number] | undefined;
+let homePos: [number, number, number] | undefined;
+let homeHeading: number | undefined;
+const holdCurrent: [number, number, number] = [0, 0, 0];
 
 /** Computes smooth vertex normals welded across UV seams directly inside the worker thread. */
 function computeWeldedNormals(
@@ -126,7 +135,7 @@ function applyControls(s: Shen, cfg: SimSettings, dt: number): void {
     breath: cfg.breath,
     curls: cfg.curls,
     looks: cfg.looks,
-    drifts: cfg.drifts,
+    drifts: cfg.holdPlace ? 0 : cfg.drifts,
   };
 
   if (cfg.pillar) {
@@ -162,15 +171,53 @@ function applyControls(s: Shen, cfg: SimSettings, dt: number): void {
     s.colliders = [];
   }
 
-  if (cfg.autoSwim) {
-    autoTime += dt;
-    s.controls.pace = 0.55 * s.fullPace;
-    s.controls.turn = Math.sin(autoTime * 0.25) * 0.35 * s.fullTurn;
-    s.controls.climb = Math.sin(autoTime * 0.18 + 0.7) * 0.2 * s.fullClimb;
+  if (cfg.holdPlace) {
+    const pos = s.position;
+    if (!homePos || homeHeading === undefined) {
+      homePos = [pos[0], pos[1], pos[2]];
+      homeHeading = s.heading;
+    }
+    const hRad = homeHeading * DEG;
+    const fx = Math.sin(hRad);
+    const fz = Math.cos(hRad);
+    // Right/left lateral unit vector perpendicular to heading
+    const sx = fz;
+    const sz = -fx;
+    const dx = homePos[0] - pos[0];
+    const dy = homePos[1] - pos[1];
+    const dz = homePos[2] - pos[2];
+    const fwdErr = dx * fx + dz * fz;
+    const sideErr = dx * sx + dz * sz;
+    const backIn = 2.5 * s.scaledS;
+    const maxPace = 0.45 * s.fullPace;
+    const maxClimb = 0.45 * s.fullClimb;
+    s.controls.pace = Math.max(-maxPace, Math.min(maxPace, fwdErr / backIn));
+    s.controls.climb = Math.max(-maxClimb, Math.min(maxClimb, dy / backIn));
+    s.controls.course = homeHeading;
+    s.controls.turn = 0;
+    // Gentle lateral restoring flow cancels slow sideways slip from asymmetric limb curls
+    const maxLat = 0.25 * s.fullPace;
+    const latSpeed = Math.max(-maxLat, Math.min(maxLat, sideErr / (3.5 * s.scaledS)));
+    holdCurrent[0] = sx * latSpeed;
+    holdCurrent[1] = 0;
+    holdCurrent[2] = sz * latSpeed;
   } else {
-    s.controls.pace = cfg.pace * s.fullPace;
-    s.controls.turn = cfg.turn * s.fullTurn;
-    s.controls.climb = cfg.climb * s.fullClimb;
+    homePos = undefined;
+    homeHeading = undefined;
+    holdCurrent[0] = 0;
+    holdCurrent[1] = 0;
+    holdCurrent[2] = 0;
+    s.controls.course = undefined;
+    if (cfg.autoSwim) {
+      autoTime += dt;
+      s.controls.pace = 0.55 * s.fullPace;
+      s.controls.turn = Math.sin(autoTime * 0.25) * 0.35 * s.fullTurn;
+      s.controls.climb = Math.sin(autoTime * 0.18 + 0.7) * 0.2 * s.fullClimb;
+    } else {
+      s.controls.pace = cfg.pace * s.fullPace;
+      s.controls.turn = cfg.turn * s.fullTurn;
+      s.controls.climb = cfg.climb * s.fullClimb;
+    }
   }
 
   s.controls.look = cfg.lookTarget;
@@ -192,7 +239,16 @@ self.onmessage = async (event: MessageEvent<Incoming>) => {
       if (!headRes.ok || !binRes.ok) throw new Error('Failed to fetch creature data');
       const [head, bin] = await Promise.all([headRes.text(), binRes.arrayBuffer()]);
       creature = unpackCreature(head, bin);
-      shen = new Shen(creature, { lengthM: LENGTH_M, seed: 1, begins: 'sculpture' });
+      shen = new Shen(creature, {
+        lengthM: LENGTH_M,
+        seed: 1,
+        begins: 'sculpture',
+        water: (_x, _y, _z, _time, out) => {
+          out[0] = holdCurrent[0];
+          out[1] = holdCurrent[1];
+          out[2] = holdCurrent[2];
+        },
+      });
 
       const vertices = new Float32Array(creature.position.length);
       const normals = new Float32Array(creature.position.length);
@@ -231,6 +287,11 @@ self.onmessage = async (event: MessageEvent<Incoming>) => {
   if (msg.type === 'resetSculpture') {
     autoTime = 0;
     pillarPos = undefined;
+    homePos = undefined;
+    homeHeading = undefined;
+    holdCurrent[0] = 0;
+    holdCurrent[1] = 0;
+    holdCurrent[2] = 0;
     shen.standAsSculpture();
     const vertices = new Float32Array(creature.position.length);
     const normals = new Float32Array(creature.position.length);
@@ -255,11 +316,15 @@ self.onmessage = async (event: MessageEvent<Incoming>) => {
 
   if (msg.type === 'step') {
     const t0 = performance.now();
-    const dt = Math.min(msg.dt, 1 / 30);
+    const wallDt = Math.min(msg.dt, 1 / 30);
+    // Froude hydrodynamic scaling: a creature of length L moves sqrt(L / LENGTH_M) slower in real time
+    // while keeping preview geometry/camera/shadows framed cleanly at LENGTH_M scene units.
+    const froudeScale = Math.sqrt(LENGTH_M / Math.max(settings.lengthM, 0.5));
+    const dt = wallDt * froudeScale * Math.max(0.05, settings.timeScale);
     if (!settings.paused) {
       applyControls(shen, settings, dt);
-      // Cap at 1 physics substep per tick to prevent collision spiral-of-death stutters
-      shen.stepSimulation(dt, 1);
+      const maxSteps = Math.max(1, Math.min(8, Math.ceil(settings.timeScale * froudeScale * 2)));
+      shen.stepSimulation(dt, maxSteps);
     }
     const vertices =
       msg.posBuffer && msg.posBuffer.length === creature.position.length
@@ -272,6 +337,7 @@ self.onmessage = async (event: MessageEvent<Incoming>) => {
     shen.vertices([0, 0, 0], vertices);
     computeWeldedNormals(vertices, creature.index, creature.weld, normals);
     const stepMs = performance.now() - t0;
+    const realSpeed = Math.hypot(...shen.speed) / froudeScale;
     self.postMessage(
       {
         type: 'frame',
@@ -279,7 +345,7 @@ self.onmessage = async (event: MessageEvent<Incoming>) => {
         normals,
         position: shen.position,
         heading: shen.heading,
-        speed: Math.hypot(...shen.speed),
+        speed: realSpeed,
         pillarAt: pillarPos ? [...pillarPos] : undefined,
         stepMs,
       },
