@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Shen — Three.js Preview</title>
+    <link rel="stylesheet" href="/preview/style.css" />
+  </head>
+  <body>
+    <canvas id="viewport"></canvas>
+
+    <header id="topbar">
+      <div class="title">
+        <strong>Shen</strong>
+        <span id="status">Loading mesh &amp; physics…</span>
+      </div>
+      <div class="actions">
+        <button id="btn-play" type="button">Pause</button>
+        <button id="btn-sculpture" type="button">Sculpture Pose</button>
+        <button id="btn-auto" type="button" class="active">Auto Swim</button>
+        <select id="select-material" aria-label="Material">
+          <option value="nacre" selected>Nacreous Pearl</option>
+          <option value="dark">Dark Lacquer</option>
+          <option value="clay">Sculptor Clay</option>
+          <option value="wire">Wireframe</option>
+        </select>
+        <select id="select-mode" aria-label="Interaction">
+          <option value="orbit" selected>Orbit Camera</option>
+          <option value="look">Look at Cursor</option>
+          <option value="reach">Reach for Cursor</option>
+          <option value="pillar">Obstacle Pillar</option>
+        </select>
+      </div>
+    </header>
+
+    <aside id="panel">
+      <section>
+        <h3>Motion</h3>
+        <label><span>Pace</span><input id="ctl-pace" type="range" min="-0.5" max="1" step="0.02" value="0.6" /><output id="val-pace">0.60</output></label>
+        <label><span>Turn</span><input id="ctl-turn" type="range" min="-1" max="1" step="0.02" value="0" /><output id="val-turn">0.00</output></label>
+        <label><span>Climb</span><input id="ctl-climb" type="range" min="-1" max="1" step="0.02" value="0" /><output id="val-climb">0.00</output></label>
+      </section>
+      <section>
+        <h3>Fin Wave</h3>
+        <label><span>Waves</span><input id="ctl-waves" type="range" min="1" max="5" step="0.1" value="2.4" /><output id="val-waves">2.4</output></label>
+        <label><span>Swing °</span><input id="ctl-swing" type="range" min="20" max="75" step="1" value="66" /><output id="val-swing">66°</output></label>
+      </section>
+      <section>
+        <h3>Idle Motion</h3>
+        <label><span>Breath</span><input id="ctl-breath" type="range" min="0" max="2" step="0.05" value="0.35" /><output id="val-breath">0.35</output></label>
+        <label><span>Curls</span><input id="ctl-curls" type="range" min="0" max="2" step="0.05" value="1" /><output id="val-curls">1.00</output></label>
+        <label><span>Looks</span><input id="ctl-looks" type="range" min="0" max="2" step="0.05" value="1" /><output id="val-looks">1.00</output></label>
+        <label><span>Drift</span><input id="ctl-drifts" type="range" min="0" max="2" step="0.05" value="1" /><output id="val-drifts">1.00</output></label>
+      </section>
+      <p class="hint">Drag to orbit · Scroll to zoom · Right-drag to pan · Space to pause</p>
+    </aside>
+
+    <script type="module" src="/preview/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,27 @@
+{
+  "name": "shen",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Procedural physics swim engine, clean quad meshes, and Three.js preview for Andrew Thomas Huang's Shen.",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "node --test \"movement/test/*.test.ts\"",
+    "types": "tsc --noEmit",
+    "bench": "node movement/tools/speed.ts"
+  },
+  "dependencies": {
+    "three": "^0.174.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/three": "^0.174.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.2.0"
+  }
+}

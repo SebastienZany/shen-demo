@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.DS_Store
+*.pc2
+# Keep large raw primary-source backups local (300 MB of ZBrush .ztl / .obj / PDF) rather than duplicating them inside .git/objects
+originals/
+# Large binary meshes & precomputed simulation buffers (keep tracked with Git LFS if pushing to a remote)
+mesh/*.blend
+mesh/*.obj
+mesh/*.glb
+movement/data/*.bin
