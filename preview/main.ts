@@ -155,7 +155,7 @@ const settings: SimSettings = {
   paused: false,
   autoSwim: false,
   holdPlace: false,
-  lengthM: 100,
+  lengthM: 400,
   timeScale: 1,
   pace: 0.2,
   turn: 0,

@@ -47,7 +47,7 @@ let centerZ = 0;
 
 let settings: GameMotionSettings = {
   paused: false,
-  lengthM: 100,
+  lengthM: 400,
   timeScale: 1,
   pace: 0.2,
   turn: 0,
