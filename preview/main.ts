@@ -60,9 +60,9 @@ const grid = new THREE.GridHelper(60, 60, 0x263246, 0x151c28);
 grid.position.y = -2.2;
 scene.add(grid);
 
-// Obstacle pillar mesh (visible in pillar mode)
-const pillarRadius = 0.35;
-const pillarHeight = 5.5;
+// Obstacle pillar mesh (visible in pillar mode — scaled to body size, ~0.035 lengths radius)
+const pillarRadius = 0.14;
+const pillarHeight = 3.6;
 const pillarMesh = new THREE.Mesh(
   new THREE.CylinderGeometry(pillarRadius, pillarRadius, pillarHeight, 24),
   new THREE.MeshStandardMaterial({ color: 0x3b475c, roughness: 0.75, metalness: 0.1 }),
@@ -128,10 +128,20 @@ let sparePosBuffer: Float32Array | undefined;
 let spareNormBuffer: Float32Array | undefined;
 let workerBusy = false;
 let draggingPillar = false;
-let currentPos = new THREE.Vector3();
-let prevPos = new THREE.Vector3();
-let hasPrevPos = false;
+// Two-frame GPU morph interpolation state (prev -> curr at 0..1 on every render frame)
+let prevBodyPos = new THREE.Vector3();
+let currBodyPos = new THREE.Vector3();
+let lastRenderPos = new THREE.Vector3();
+let hasRenderPos = false;
+let prevPillarPos = new THREE.Vector3();
+let currPillarPos = new THREE.Vector3();
+let hasPillarPos = false;
+let frameReceivedAt = performance.now();
+let lastWorkerSentAt = performance.now();
+let workerIntervalMs = 20;
 let simStepMs = 0;
+let simHz = 0;
+let simFrames = 0;
 let currentSpeed = 0;
 let interactionMode: InteractionMode = 'orbit';
 
@@ -168,9 +178,13 @@ worker.onmessage = (event: MessageEvent) => {
     const index = msg.index as Uint32Array;
     const uv = msg.uv as Float32Array;
 
+    // Use Three.js native morph targets (morphTargetsRelative = false) for 0ms-CPU GPU interpolation
     geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
-    geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+    geometry.morphTargetsRelative = false;
+    geometry.setAttribute('position', new THREE.BufferAttribute(vertices.slice(), 3));
+    geometry.setAttribute('normal', new THREE.BufferAttribute(normals.slice(), 3));
+    geometry.morphAttributes.position = [new THREE.BufferAttribute(vertices, 3)];
+    geometry.morphAttributes.normal = [new THREE.BufferAttribute(normals, 3)];
     geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     geometry.setIndex(new THREE.BufferAttribute(index, 1));
 
@@ -178,16 +192,18 @@ worker.onmessage = (event: MessageEvent) => {
     spareNormBuffer = new Float32Array(normals.length);
 
     shenMesh = new THREE.Mesh(geometry, materials.nacre);
+    shenMesh.morphTargetInfluences = [1];
     shenMesh.castShadow = true;
     shenMesh.receiveShadow = true;
     shenMesh.frustumCulled = false;
     scene.add(shenMesh);
 
     const [px, py, pz] = msg.position as Vec3;
-    currentPos.set(px, py, pz);
-    prevPos.copy(currentPos);
-    hasPrevPos = true;
-    controls.target.copy(currentPos);
+    prevBodyPos.set(px, py, pz);
+    currBodyPos.set(px, py, pz);
+    lastRenderPos.set(px, py, pz);
+    hasRenderPos = true;
+    controls.target.set(px, py, pz);
     camera.position.set(px + 3.8, py + 1.8, pz + 4.4);
     controls.update();
 
@@ -196,45 +212,51 @@ worker.onmessage = (event: MessageEvent) => {
     return;
   }
 
-  if (msg.type === 'frame' && geometry) {
+  if (msg.type === 'frame' && geometry && shenMesh) {
+    const now = performance.now();
+    const dtMs = Math.max(8, Math.min(120, now - frameReceivedAt));
+    workerIntervalMs = workerIntervalMs * 0.7 + dtMs * 0.3;
+    frameReceivedAt = now;
+    simFrames++;
     workerBusy = false;
+
     const incomingPos = msg.vertices as Float32Array;
     const incomingNorm = msg.normals as Float32Array;
-    const posAttr = geometry.attributes.position as THREE.BufferAttribute;
-    const normAttr = geometry.attributes.normal as THREE.BufferAttribute;
-    sparePosBuffer = posAttr.array as Float32Array;
-    spareNormBuffer = normAttr.array as Float32Array;
-    posAttr.array = incomingPos;
-    normAttr.array = incomingNorm;
-    posAttr.needsUpdate = true;
-    normAttr.needsUpdate = true;
+    const prevPosAttr = geometry.attributes.position as THREE.BufferAttribute;
+    const prevNormAttr = geometry.attributes.normal as THREE.BufferAttribute;
+    const currPosAttr = geometry.morphAttributes.position![0] as THREE.BufferAttribute;
+    const currNormAttr = geometry.morphAttributes.normal![0] as THREE.BufferAttribute;
+
+    // Rotate 3 buffers: old prev -> spare (back to worker), old curr -> new prev, incoming -> new curr
+    sparePosBuffer = prevPosAttr.array as Float32Array;
+    spareNormBuffer = prevNormAttr.array as Float32Array;
+    prevPosAttr.array = currPosAttr.array;
+    prevNormAttr.array = currNormAttr.array;
+    currPosAttr.array = incomingPos;
+    currNormAttr.array = incomingNorm;
+    prevPosAttr.needsUpdate = true;
+    prevNormAttr.needsUpdate = true;
+    currPosAttr.needsUpdate = true;
+    currNormAttr.needsUpdate = true;
+    shenMesh.morphTargetInfluences![0] = 0;
 
     const [px, py, pz] = msg.position as Vec3;
-    currentPos.set(px, py, pz);
-    if (hasPrevPos) {
-      const dx = currentPos.x - prevPos.x;
-      const dy = currentPos.y - prevPos.y;
-      const dz = currentPos.z - prevPos.z;
-      camera.position.x += dx;
-      camera.position.y += dy;
-      camera.position.z += dz;
-      controls.target.x += dx;
-      controls.target.y += dy;
-      controls.target.z += dz;
-    }
-    prevPos.copy(currentPos);
-    hasPrevPos = true;
+    prevBodyPos.copy(currBodyPos);
+    currBodyPos.set(px, py, pz);
 
-    // Sync visible pillar to the exact rate-limited position Shen feels
     if (msg.pillarAt) {
       const [ox, oy, oz] = msg.pillarAt as Vec3;
-      pillarMesh.position.set(ox, oy, oz);
+      if (!hasPillarPos) {
+        prevPillarPos.set(ox, oy, oz);
+        currPillarPos.set(ox, oy, oz);
+        hasPillarPos = true;
+      } else {
+        prevPillarPos.copy(currPillarPos);
+        currPillarPos.set(ox, oy, oz);
+      }
+    } else {
+      hasPillarPos = false;
     }
-
-    // Keep directional shadow frustum centered on Shen
-    sun.position.set(currentPos.x + 6, currentPos.y + 9, currentPos.z + 5);
-    sun.target.position.copy(currentPos);
-    grid.position.set(Math.floor(currentPos.x), currentPos.y - 2.2, Math.floor(currentPos.z));
 
     simStepMs = msg.stepMs as number;
     currentSpeed = msg.speed as number;
@@ -257,11 +279,11 @@ function updateCursorTarget(clientX: number, clientY: number): void {
   raycaster.setFromCamera(pointer, camera);
 
   if (interactionMode === 'pillar') {
-    dragPlane.setFromNormalAndCoplanarPoint(new THREE.Vector3(0, 1, 0), currentPos);
+    dragPlane.setFromNormalAndCoplanarPoint(new THREE.Vector3(0, 1, 0), lastRenderPos);
   } else {
     const camDir = new THREE.Vector3();
     camera.getWorldDirection(camDir);
-    dragPlane.setFromNormalAndCoplanarPoint(camDir, currentPos);
+    dragPlane.setFromNormalAndCoplanarPoint(camDir, lastRenderPos);
   }
   if (!raycaster.ray.intersectPlane(dragPlane, hitPoint)) return;
 
@@ -277,7 +299,7 @@ function updateCursorTarget(clientX: number, clientY: number): void {
   } else if (interactionMode === 'pillar') {
     pillarMesh.visible = true;
     (settings as { pillar?: SimSettings['pillar'] }).pillar = {
-      at: [hitPoint.x, currentPos.y, hitPoint.z],
+      at: [hitPoint.x, lastRenderPos.y, hitPoint.z],
       radius: pillarRadius,
       height: pillarHeight,
     };
@@ -356,15 +378,19 @@ selectMode.addEventListener('change', () => {
   (settings as { lookTarget?: Vec3 }).lookTarget = undefined;
   (settings as { reachTarget?: Vec3 }).reachTarget = undefined;
   if (interactionMode === 'pillar') {
-    const px = currentPos.x - 1.8;
-    const pz = currentPos.z + 2.8;
-    pillarMesh.position.set(px, currentPos.y, pz);
+    const px = lastRenderPos.x - 1.6;
+    const pz = lastRenderPos.z + 2.4;
+    prevPillarPos.set(px, lastRenderPos.y, pz);
+    currPillarPos.set(px, lastRenderPos.y, pz);
+    hasPillarPos = true;
+    pillarMesh.position.set(px, lastRenderPos.y, pz);
     (settings as { pillar?: SimSettings['pillar'] }).pillar = {
-      at: [px, currentPos.y, pz],
+      at: [px, lastRenderPos.y, pz],
       radius: pillarRadius,
       height: pillarHeight,
     };
   } else {
+    hasPillarPos = false;
     (settings as { pillar?: SimSettings['pillar'] }).pillar = undefined;
   }
   pushSettings();
@@ -427,6 +453,8 @@ let fpsAcc = 0;
 let fpsFrames = 0;
 let displayedFps = 60;
 
+const interpPos = new THREE.Vector3();
+
 function tick(now: number): void {
   requestAnimationFrame(tick);
   const dt = Math.min((now - lastFrame) / 1000, 0.05);
@@ -436,23 +464,55 @@ function tick(now: number): void {
   fpsFrames++;
   if (fpsAcc >= 0.5) {
     displayedFps = Math.round(fpsFrames / fpsAcc);
+    simHz = Math.round(simFrames / fpsAcc);
     fpsAcc = 0;
     fpsFrames = 0;
+    simFrames = 0;
     if (shenMesh) {
-      statusEl.textContent = `${displayedFps} fps · sim ${simStepMs.toFixed(1)} ms · ${currentSpeed.toFixed(2)} m/s`;
+      statusEl.textContent = `${displayedFps} fps · sim ${simHz} Hz (${simStepMs.toFixed(1)} ms) · ${currentSpeed.toFixed(2)} m/s`;
     }
   }
 
-  if (shenMesh && !workerBusy) {
-    workerBusy = true;
-    if (sparePosBuffer && spareNormBuffer) {
-      const posBuf = sparePosBuffer;
-      const normBuf = spareNormBuffer;
-      sparePosBuffer = undefined;
-      spareNormBuffer = undefined;
-      worker.postMessage({ type: 'step', dt, posBuffer: posBuf, normBuffer: normBuf }, [posBuf.buffer, normBuf.buffer]);
-    } else {
-      worker.postMessage({ type: 'step', dt });
+  if (shenMesh) {
+    // Smoothly interpolate mesh, camera follow, shadow frustum, and pillar on every render frame
+    const blend = settings.paused ? 1 : Math.min(1, (now - frameReceivedAt) / workerIntervalMs);
+    shenMesh.morphTargetInfluences![0] = blend;
+
+    interpPos.lerpVectors(prevBodyPos, currBodyPos, blend);
+    if (hasRenderPos) {
+      const dx = interpPos.x - lastRenderPos.x;
+      const dy = interpPos.y - lastRenderPos.y;
+      const dz = interpPos.z - lastRenderPos.z;
+      camera.position.x += dx;
+      camera.position.y += dy;
+      camera.position.z += dz;
+      controls.target.x += dx;
+      controls.target.y += dy;
+      controls.target.z += dz;
+    }
+    lastRenderPos.copy(interpPos);
+
+    if (hasPillarPos) {
+      pillarMesh.position.lerpVectors(prevPillarPos, currPillarPos, blend);
+    }
+
+    sun.position.set(interpPos.x + 6, interpPos.y + 9, interpPos.z + 5);
+    sun.target.position.copy(interpPos);
+    grid.position.set(Math.floor(interpPos.x), interpPos.y - 2.2, Math.floor(interpPos.z));
+
+    if (!workerBusy) {
+      workerBusy = true;
+      const simDt = Math.min((now - lastWorkerSentAt) / 1000, 1 / 30);
+      lastWorkerSentAt = now;
+      if (sparePosBuffer && spareNormBuffer) {
+        const posBuf = sparePosBuffer;
+        const normBuf = spareNormBuffer;
+        sparePosBuffer = undefined;
+        spareNormBuffer = undefined;
+        worker.postMessage({ type: 'step', dt: simDt, posBuffer: posBuf, normBuffer: normBuf }, [posBuf.buffer, normBuf.buffer]);
+      } else {
+        worker.postMessage({ type: 'step', dt: simDt });
+      }
     }
   }
 

@@ -657,10 +657,11 @@ export class World {
           stance: Stance,
         ): void => {
           this.place3(points, point, share);
-          const key = `${piece.key}:b:${ball++}`,
+          const idx = ball++,
             limb = rod?.part,
             far = this.fromPiece(piece, this.here[0]!, this.here[1]!, this.here[2]!);
           if (far > radius * thickAt(limb, point) + within) return;
+          const key = `${piece.key}:b:${idx}`;
           // a limb is as thick there as its skin stands off on the side that it turns to the thing
           const own = rod ? (this.owns.get(key) ?? standsOff(rod, point, share, -this.out[0]!, -this.out[1]!, -this.out[2]!)) : radius;
           if (rod) this.owns.set(key, own);
@@ -755,13 +756,19 @@ export class World {
           if ((x - strip.x) ** 2 + (y - strip.y) ** 2 + (z - strip.z) ** 2 > (strip.half + radius + within) ** 2) return;
           for (let f = row * 2 * (across - 1); f < (row + 1) * 2 * (across - 1); f++) {
             const [p, q, r] = faces[f]!,
-              key = `${piece.key}:f:${k}:${n}:${f}`,
-              face = { along, sheet, p, q, r },
-              // as thick as its corners in the mean
-              thick = { own: [half[p]!, half[q]!, half[r]!], its: radius, part: sheet.part, at: [p, q, r] };
-            if (this.toFace(piece, face) >= wholeOf(thick) + within) continue;
-            const near = this.nearOf(key, piece, pose, along, -1);
-            this.onFins.push({ ...this.pair(key, piece, thick.own, radius, sheet.part, thick.at, stances.sheet, near), ...face });
+              { part } = sheet,
+              whole = (half[p]! * thickAt(part, p) + half[q]! * thickAt(part, q) + half[r]! * thickAt(part, r)) / 3 + radius;
+            if (this.toFaceCoords(piece, along, sheet, p, q, r) >= whole + within) continue;
+            const key = `${piece.key}:f:${k}:${n}:${f}`,
+              near = this.nearOf(key, piece, pose, along, -1);
+            this.onFins.push({
+              ...this.pair(key, piece, [half[p]!, half[q]!, half[r]!], radius, part, [p, q, r], stances.sheet, near),
+              along,
+              sheet,
+              p,
+              q,
+              r,
+            });
           }
         });
       });
@@ -796,7 +803,10 @@ export class World {
     }
     return this.toFace(pair.piece, pair);
   }
-  private toFace({ ends }: Piece, { along, sheet, p, q, r }: Pick<OnFin, 'along' | 'sheet' | 'p' | 'q' | 'r'>): number {
+  private toFace(piece: Piece, { along, sheet, p, q, r }: Pick<OnFin, 'along' | 'sheet' | 'p' | 'q' | 'r'>): number {
+    return this.toFaceCoords(piece, along, sheet, p, q, r);
+  }
+  private toFaceCoords({ ends }: Piece, along: number, sheet: Net, p: number, q: number, r: number): number {
     const x = (this.here[0] = ends[0]! + along * (ends[3]! - ends[0]!)),
       y = (this.here[1] = ends[1]! + along * (ends[4]! - ends[1]!)),
       z = (this.here[2] = ends[2]! + along * (ends[5]! - ends[2]!));

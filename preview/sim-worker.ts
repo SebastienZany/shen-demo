@@ -39,7 +39,7 @@ type Incoming =
 const DEG = Math.PI / 180;
 const LENGTH_M = 4;
 /** Max pillar glide speed in body-lengths per scaled second (keeps collisions smooth without solver stalls). */
-const PILLAR_PACE = 0.12;
+const PILLAR_PACE = 0.1;
 
 let creature: Creature | undefined;
 let shen: Shen | undefined;
