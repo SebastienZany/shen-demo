@@ -19,15 +19,26 @@ body {
   height: 100%;
 }
 
-#topbar {
+#hud {
   position: fixed;
-  top: 12px;
-  left: 12px;
-  right: 12px;
+  inset: 0;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+#topbar {
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   padding: 8px 12px;
   border-radius: 10px;
   background: rgba(12, 16, 23, 0.78);
@@ -83,10 +94,9 @@ button.active {
 }
 
 #panel {
-  position: fixed;
-  top: 64px;
-  right: 12px;
   width: 248px;
+  max-height: calc(100vh - 100px);
+  overflow-y: auto;
   padding: 12px;
   border-radius: 10px;
   background: rgba(12, 16, 23, 0.78);
@@ -95,6 +105,7 @@ button.active {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  pointer-events: auto;
 }
 
 #panel section {

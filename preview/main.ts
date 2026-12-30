@@ -359,8 +359,8 @@ selectMode.addEventListener('change', () => {
   (settings as { lookTarget?: Vec3 }).lookTarget = undefined;
   (settings as { reachTarget?: Vec3 }).reachTarget = undefined;
   if (interactionMode === 'pillar') {
-    const px = currentPos.x + 1.4;
-    const pz = currentPos.z + 1.8;
+    const px = currentPos.x - 1.8;
+    const pz = currentPos.z + 2.8;
     pillarMesh.position.set(px, currentPos.y, pz);
     (settings as { pillar?: SimSettings['pillar'] }).pillar = {
       at: [px, currentPos.y, pz],

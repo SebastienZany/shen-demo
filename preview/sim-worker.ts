@@ -115,7 +115,7 @@ self.onmessage = async (event: MessageEvent<Incoming>) => {
         fetch(new URL('data/shen.bin', msg.baseUrl)),
       ]);
       if (!headRes.ok || !binRes.ok) throw new Error('Failed to fetch creature data');
-      const [head, bin] = await Promise.all([headRes.json(), binRes.arrayBuffer()]);
+      const [head, bin] = await Promise.all([headRes.text(), binRes.arrayBuffer()]);
       creature = unpackCreature(head, bin);
       shen = new Shen(creature, { lengthM: LENGTH_M, seed: 1, begins: 'sculpture' });
 
