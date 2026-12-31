@@ -311,6 +311,22 @@ self.onmessage = async (event: MessageEvent<Incoming>) => {
 
       const index = new Uint32Array(creature.index);
       const uv = new Float32Array(creature.uv);
+      // Extract the tip UV of every limb/tentacle/claw/tendril/feeler/whisker.
+      const limbTipUvs = new Float32Array(creature.limbs.length * 2);
+      for (let li = 0; li < creature.limbs.length; li++) {
+        const skin = creature.limbs[li]!.skin;
+        let bestScore = -1;
+        let bestV = skin.point[0] ?? 0;
+        for (let i = 0; i < skin.point.length; i++) {
+          const score = skin.piece[i]! + skin.along[i]!;
+          if (score > bestScore) {
+            bestScore = score;
+            bestV = skin.point[i]!;
+          }
+        }
+        limbTipUvs[li * 2] = creature.uv[bestV * 2]!;
+        limbTipUvs[li * 2 + 1] = creature.uv[bestV * 2 + 1]!;
+      }
       self.postMessage(
         {
           type: 'ready',
@@ -319,9 +335,10 @@ self.onmessage = async (event: MessageEvent<Incoming>) => {
           tangents,
           index,
           uv,
+          limbTipUvs,
           settings,
         },
-        [vertices.buffer, normals.buffer, tangents.buffer, index.buffer, uv.buffer],
+        [vertices.buffer, normals.buffer, tangents.buffer, index.buffer, uv.buffer, limbTipUvs.buffer],
       );
     } catch (error) {
       self.postMessage({ type: 'error', message: error instanceof Error ? error.message : String(error) });
