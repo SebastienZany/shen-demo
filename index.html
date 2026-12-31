@@ -3,70 +3,160 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Shen — Three.js Preview</title>
+    <title>Shen — Interactive Swim Demo</title>
     <link rel="stylesheet" href="/preview/style.css" />
   </head>
   <body>
     <canvas id="viewport"></canvas>
 
+    <div id="loading-overlay" aria-live="polite">
+      <div class="loading-card">
+        <div class="spinner" aria-hidden="true"></div>
+        <strong>Shen</strong>
+        <span id="loading-text">Loading sculpture &amp; swim physics…</span>
+      </div>
+    </div>
+
     <div id="hud">
       <header id="topbar">
         <div class="title">
           <strong>Shen</strong>
-          <span id="status">Loading mesh &amp; physics…</span>
+          <span class="subtitle">Interactive Swim Simulation</span>
+          <span class="divider" aria-hidden="true"></span>
+          <span id="status">Loading…</span>
         </div>
         <div class="actions">
-          <button id="btn-play" type="button">Pause</button>
-          <button id="btn-sculpture" type="button">Sculpture Pose</button>
-          <button id="btn-hold" type="button">Hold Place</button>
-          <button id="btn-auto" type="button">Auto Swim</button>
-          <select id="select-material" aria-label="Material">
-            <option value="nacre" selected>Nacreous Pearl</option>
-            <option value="dark">Dark Lacquer</option>
-            <option value="clay">Sculptor Clay</option>
-            <option value="wire">Wireframe</option>
-          </select>
-          <select id="select-mode" aria-label="Interaction">
-            <option value="orbit" selected>Orbit Camera</option>
-            <option value="look">Look at Cursor</option>
-            <option value="reach">Reach for Cursor</option>
-            <option value="pillar">Obstacle Pillar</option>
-          </select>
+          <button id="btn-play" type="button" title="Pause or resume simulation (Space)">Pause</button>
+          <button id="btn-sculpture" type="button" title="Return Shen to its original sculpted pose">Reset Pose</button>
+          <label class="select-field" title="Change Shen's surface material">
+            <span>Surface</span>
+            <select id="select-material" aria-label="Surface material">
+              <option value="nacre" selected>Nacre</option>
+              <option value="neutral">Neutral</option>
+              <option value="wire">Wireframe</option>
+            </select>
+          </label>
+          <button id="btn-panel-toggle" type="button" class="active" aria-expanded="true" aria-controls="panel" title="Show or hide controls panel (H)">
+            Controls
+          </button>
         </div>
       </header>
 
-      <aside id="panel">
+      <aside id="panel" aria-label="Simulation controls">
         <section>
-          <h3>Size (Froude Scale)</h3>
-          <label><span>Length</span><input id="ctl-length" type="range" min="0.602" max="3.2041" step="0.01" value="2.6021" /><output id="val-length">400 m</output></label>
-          <div class="scale-presets">
+          <div class="section-head">
+            <h3>Interact</h3>
+          </div>
+          <div class="mode-grid" role="group" aria-label="Interaction mode">
+            <button type="button" class="mode-btn active" data-mode="orbit" title="Drag to orbit the camera around Shen">Orbit</button>
+            <button type="button" class="mode-btn" data-mode="look" title="Move your cursor and Shen's head will follow it">Follow Gaze</button>
+            <button type="button" class="mode-btn" data-mode="reach" title="Move your cursor and Shen will reach its limbs toward it">Reach</button>
+            <button type="button" class="mode-btn" data-mode="pillar" title="Drag a vertical pillar into Shen's path to test body collisions">Obstacle</button>
+          </div>
+          <p id="mode-desc" class="section-note">Drag to orbit around Shen. Scroll to zoom.</p>
+        </section>
+
+        <section>
+          <div class="section-head">
+            <h3>Swim Mode</h3>
+          </div>
+          <div class="segmented" role="group" aria-label="Swim mode">
+            <button type="button" class="swim-btn active" data-swim="manual" title="Control speed, turning, and depth with the sliders below">Steer</button>
+            <button type="button" class="swim-btn" data-swim="auto" title="Shen swims gently on its own in slow arcs">Auto Swim</button>
+            <button type="button" class="swim-btn" data-swim="hold" title="Shen swims in place against a gentle current so you can inspect it">Hold Place</button>
+          </div>
+        </section>
+
+        <section>
+          <div class="section-head">
+            <h3>Scale &amp; Time</h3>
+          </div>
+          <p class="section-note">Larger sizes move slower and weightier in water.</p>
+          <label title="Physical length of Shen (double-click slider to reset)">
+            <span>Size</span>
+            <input id="ctl-length" type="range" min="0.602" max="3.2041" step="0.01" value="1.699" data-default="1.699" />
+            <output id="val-length">50 m</output>
+          </label>
+          <div class="scale-presets" role="group" aria-label="Size presets">
             <button type="button" class="scale-btn" data-length="4">4 m</button>
-            <button type="button" class="scale-btn" data-length="100">100 m</button>
-            <button type="button" class="scale-btn active" data-length="400">400 m</button>
+            <button type="button" class="scale-btn active" data-length="50">50 m</button>
+            <button type="button" class="scale-btn" data-length="400">400 m</button>
             <button type="button" class="scale-btn" data-length="1600">1.6 km</button>
           </div>
-          <label><span>Speed</span><input id="ctl-speed" type="range" min="0.25" max="10" step="0.25" value="1" /><output id="val-speed">1.0×</output></label>
+          <label title="Speed up or slow down time (double-click slider to reset)">
+            <span>Playback</span>
+            <input id="ctl-speed" type="range" min="0.25" max="10" step="0.25" value="1" data-default="1" />
+            <output id="val-speed">1.0×</output>
+          </label>
         </section>
-        <section>
-          <h3>Motion</h3>
-          <label><span>Pace</span><input id="ctl-pace" type="range" min="-0.5" max="1" step="0.02" value="0.2" /><output id="val-pace">0.20</output></label>
-          <label><span>Turn</span><input id="ctl-turn" type="range" min="-1" max="1" step="0.02" value="0" /><output id="val-turn">0.00</output></label>
-          <label><span>Climb</span><input id="ctl-climb" type="range" min="-1" max="1" step="0.02" value="0" /><output id="val-climb">0.00</output></label>
+
+        <section id="steering-section">
+          <div class="section-head">
+            <h3>Steering</h3>
+            <span id="steering-badge" class="badge" hidden>Auto</span>
+          </div>
+          <label title="Forward or reverse swim effort (double-click slider to reset)">
+            <span>Forward</span>
+            <input id="ctl-pace" type="range" min="-0.5" max="1" step="0.02" value="0.2" data-default="0.2" />
+            <output id="val-pace">20%</output>
+          </label>
+          <label title="Steer left or right (double-click slider to reset)">
+            <span>Turn</span>
+            <input id="ctl-turn" type="range" min="-1" max="1" step="0.02" value="0" data-default="0" />
+            <output id="val-turn">Center</output>
+          </label>
+          <label title="Swim upward or dive downward (double-click slider to reset)">
+            <span>Vertical</span>
+            <input id="ctl-climb" type="range" min="-1" max="1" step="0.02" value="0" data-default="0" />
+            <output id="val-climb">Level</output>
+          </label>
         </section>
-        <section>
-          <h3>Fin Wave</h3>
-          <label><span>Waves</span><input id="ctl-waves" type="range" min="1" max="5" step="0.1" value="2.4" /><output id="val-waves">2.4</output></label>
-          <label><span>Swing °</span><input id="ctl-swing" type="range" min="20" max="75" step="1" value="66" /><output id="val-swing">66°</output></label>
-        </section>
-        <section>
-          <h3>Idle Motion</h3>
-          <label><span>Breath</span><input id="ctl-breath" type="range" min="0" max="2" step="0.05" value="0" /><output id="val-breath">0.00</output></label>
-          <label><span>Curls</span><input id="ctl-curls" type="range" min="0" max="2" step="0.05" value="0.65" /><output id="val-curls">0.65</output></label>
-          <label><span>Looks</span><input id="ctl-looks" type="range" min="0" max="2" step="0.05" value="0" /><output id="val-looks">0.00</output></label>
-          <label><span>Drift</span><input id="ctl-drifts" type="range" min="0" max="2" step="0.05" value="1" /><output id="val-drifts">1.00</output></label>
-        </section>
-        <p class="hint">Drag to orbit · Scroll to zoom · Right-drag to pan · Space to pause</p>
+
+        <details id="details-motion">
+          <summary>Fins &amp; Idle Motion</summary>
+          <div class="details-body">
+            <label title="Number of ripples traveling along the fins">
+              <span>Fin Ripples</span>
+              <input id="ctl-waves" type="range" min="1" max="5" step="0.1" value="2.4" data-default="2.4" />
+              <output id="val-waves">2.4</output>
+            </label>
+            <label title="How wide the fins sweep as they undulate">
+              <span>Fin Sweep</span>
+              <input id="ctl-swing" type="range" min="20" max="75" step="1" value="66" data-default="66" />
+              <output id="val-swing">66°</output>
+            </label>
+            <label title="Subtle rhythmic body breathing">
+              <span>Breathing</span>
+              <input id="ctl-breath" type="range" min="0" max="2" step="0.05" value="0" data-default="0" />
+              <output id="val-breath">0%</output>
+            </label>
+            <label title="Organic curling of tentacles and limbs">
+              <span>Limb Curl</span>
+              <input id="ctl-curls" type="range" min="0" max="2" step="0.05" value="0.65" data-default="0.65" />
+              <output id="val-curls">65%</output>
+            </label>
+            <label title="Autonomous head and eye glancing">
+              <span>Glancing</span>
+              <input id="ctl-looks" type="range" min="0" max="2" step="0.05" value="0" data-default="0" />
+              <output id="val-looks">0%</output>
+            </label>
+            <label title="Gentle buoyant drifting when idle">
+              <span>Body Drift</span>
+              <input id="ctl-drifts" type="range" min="0" max="2" step="0.05" value="1" data-default="1" />
+              <output id="val-drifts">100%</output>
+            </label>
+          </div>
+        </details>
+
+        <div class="panel-footer">
+          <button id="btn-reset-camera" type="button" title="Re-center the camera on Shen">Reset Camera</button>
+          <button id="btn-reset-all" type="button" title="Restore all sliders and modes to their starting values">Reset Controls</button>
+        </div>
       </aside>
+
+      <div id="hint-bar" role="status" aria-live="polite">
+        Drag to orbit · Scroll to zoom · Right-drag to pan · Space to pause
+      </div>
     </div>
 
     <script type="module" src="/preview/main.ts"></script>

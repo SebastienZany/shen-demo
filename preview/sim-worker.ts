@@ -50,7 +50,7 @@ let settings: SimSettings = {
   paused: false,
   autoSwim: false,
   holdPlace: false,
-  lengthM: 400,
+  lengthM: 50,
   timeScale: 1,
   pace: 0.2,
   turn: 0,
@@ -257,6 +257,7 @@ self.onmessage = async (event: MessageEvent<Incoming>) => {
 
       const index = new Uint32Array(creature.index);
       const uv = new Float32Array(creature.uv);
+      const weld = new Uint32Array(creature.weld);
       self.postMessage(
         {
           type: 'ready',
@@ -264,11 +265,12 @@ self.onmessage = async (event: MessageEvent<Incoming>) => {
           normals,
           index,
           uv,
+          weld,
           position: shen.position,
           heading: shen.heading,
           lengthM: shen.lengthM,
         },
-        [vertices.buffer, normals.buffer, index.buffer, uv.buffer],
+        [vertices.buffer, normals.buffer, index.buffer, uv.buffer, weld.buffer],
       );
     } catch (error) {
       self.postMessage({ type: 'error', message: error instanceof Error ? error.message : String(error) });

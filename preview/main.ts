@@ -3,11 +3,52 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { Vec3 } from '../movement/src/index.ts';
 import type { SimSettings } from './sim-worker.ts';
 
-type MaterialMode = 'nacre' | 'dark' | 'clay' | 'wire';
+type MaterialMode = 'nacre' | 'neutral' | 'wire';
 type InteractionMode = 'orbit' | 'look' | 'reach' | 'pillar';
+type SwimMode = 'manual' | 'auto' | 'hold';
+
+const MODE_COPY: Record<InteractionMode, { readonly desc: string; readonly hint: string }> = {
+  orbit: {
+    desc: 'Drag to orbit around Shen. Scroll to zoom.',
+    hint: 'Drag to orbit · Scroll to zoom · Right-drag to pan · Space to pause',
+  },
+  look: {
+    desc: 'Move your cursor over the scene to guide Shen’s gaze.',
+    hint: 'Move cursor to guide Shen’s gaze · Drag to orbit · Scroll to zoom',
+  },
+  reach: {
+    desc: 'Move your cursor and Shen will reach its left limbs toward it.',
+    hint: 'Move cursor for Shen to reach toward · Drag to orbit · Scroll to zoom',
+  },
+  pillar: {
+    desc: 'Click and drag to move the pillar into Shen’s path.',
+    hint: 'Drag to move the obstacle pillar · Scroll to zoom · Right-drag to pan',
+  },
+};
+
+const DEFAULTS: SimSettings = {
+  paused: false,
+  autoSwim: false,
+  holdPlace: false,
+  lengthM: 50,
+  timeScale: 1,
+  pace: 0.2,
+  turn: 0,
+  climb: 0,
+  waves: 2.4,
+  swingDeg: 66,
+  breath: 0,
+  curls: 0.65,
+  looks: 0,
+  drifts: 1,
+};
 
 const canvas = document.getElementById('viewport') as HTMLCanvasElement;
 const statusEl = document.getElementById('status') as HTMLSpanElement;
+const loadingOverlay = document.getElementById('loading-overlay') as HTMLDivElement;
+const loadingText = document.getElementById('loading-text') as HTMLSpanElement;
+const hintBar = document.getElementById('hint-bar') as HTMLDivElement;
+const modeDesc = document.getElementById('mode-desc') as HTMLParagraphElement;
 
 // Standard Three.js renderer with ACES tone mapping + standard PCFSoftShadowMap
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -19,8 +60,8 @@ renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x0b0f17);
-scene.fog = new THREE.FogExp2(0x0b0f17, 0.025);
+scene.background = new THREE.Color(0x070a0b);
+scene.fog = new THREE.FogExp2(0x070a0b, 0.025);
 
 const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.05, 200);
 camera.position.set(4.5, 2.2, 5.2);
@@ -32,10 +73,10 @@ controls.minDistance = 0.8;
 controls.maxDistance = 30;
 
 // Clean three-point + hemisphere studio rig
-const hemi = new THREE.HemisphereLight(0x88b4e8, 0x1a212e, 0.85);
+const hemi = new THREE.HemisphereLight(0xcbd6e2, 0x0a0e14, 0.42);
 scene.add(hemi);
 
-const sun = new THREE.DirectionalLight(0xfff4e0, 2.4);
+const sun = new THREE.DirectionalLight(0xfff8ee, 2.0);
 sun.position.set(6, 9, 5);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
@@ -51,12 +92,12 @@ sun.shadow.normalBias = 0.025;
 scene.add(sun);
 scene.add(sun.target);
 
-const rimLight = new THREE.DirectionalLight(0x5ea2ff, 0.9);
+const rimLight = new THREE.DirectionalLight(0x88a8c4, 0.55);
 rimLight.position.set(-7, -3, -6);
 scene.add(rimLight);
 
 // Subtle spatial reference grid moving under the creature
-const grid = new THREE.GridHelper(60, 60, 0x263246, 0x151c28);
+const grid = new THREE.GridHelper(60, 60, 0x1b2624, 0x0f1615);
 grid.position.y = -2.2;
 scene.add(grid);
 
@@ -65,17 +106,17 @@ const pillarRadius = 0.14;
 const pillarHeight = 3.6;
 const pillarMesh = new THREE.Mesh(
   new THREE.CylinderGeometry(pillarRadius, pillarRadius, pillarHeight, 24),
-  new THREE.MeshStandardMaterial({ color: 0x3b475c, roughness: 0.75, metalness: 0.1 }),
+  new THREE.MeshStandardMaterial({ color: 0x2a3432, roughness: 0.82, metalness: 0.06 }),
 );
 pillarMesh.castShadow = true;
 pillarMesh.receiveShadow = true;
 pillarMesh.visible = false;
 scene.add(pillarMesh);
 
-// Target cursor marker (visible in look / reach modes)
+// Target cursor marker (visible in look / reach modes once cursor moves)
 const targetMarker = new THREE.Mesh(
   new THREE.SphereGeometry(0.08, 16, 16),
-  new THREE.MeshBasicMaterial({ color: 0x62a8ff }),
+  new THREE.MeshBasicMaterial({ color: 0x82b5a5 }),
 );
 targetMarker.visible = false;
 scene.add(targetMarker);
@@ -84,40 +125,273 @@ scene.add(targetMarker);
 const normalMap = new THREE.TextureLoader().load('/data/carving.jpg');
 normalMap.flipY = false;
 
+/** Neutral bright diffused studio dome PMREM so thin-film iridescence produces clean pastel abalone rainbows. */
+function createStudioEnvironment(targetRenderer: THREE.WebGLRenderer): THREE.Texture {
+  const pmrem = new THREE.PMREMGenerator(targetRenderer);
+  const envScene = new THREE.Scene();
+
+  const domeCanvas = document.createElement('canvas');
+  domeCanvas.width = 512;
+  domeCanvas.height = 256;
+  const ctx = domeCanvas.getContext('2d')!;
+  const grad = ctx.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0.0, '#c8d2dc');
+  grad.addColorStop(0.28, '#6a7582');
+  grad.addColorStop(0.52, '#222a33');
+  grad.addColorStop(0.75, '#0e131a');
+  grad.addColorStop(1.0, '#06090e');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 512, 256);
+
+  const addSoftBlob = (cx: number, cy: number, rx: number, ry: number, color: string): void => {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(rx, ry);
+    const rg = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+    rg.addColorStop(0, color);
+    rg.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = rg;
+    ctx.beginPath();
+    ctx.arc(0, 0, 1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  };
+  addSoftBlob(128, 52, 120, 48, 'rgba(255, 255, 255, 0.85)');
+  addSoftBlob(375, 64, 115, 44, 'rgba(245, 244, 240, 0.75)');
+  addSoftBlob(256, 114, 130, 34, 'rgba(180, 196, 208, 0.32)');
+
+  const domeTex = new THREE.CanvasTexture(domeCanvas);
+  domeTex.colorSpace = THREE.SRGBColorSpace;
+  const dome = new THREE.Mesh(
+    new THREE.SphereGeometry(24, 32, 16),
+    new THREE.MeshBasicMaterial({ map: domeTex, side: THREE.BackSide }),
+  );
+  envScene.add(dome);
+
+  // Overhead & side softboxes only — dark lower hemisphere so undersides fall naturally into shadow
+  const addPanel = (
+    colorHex: number,
+    intensity: number,
+    pos: [number, number, number],
+    size: [number, number],
+  ): void => {
+    const color = new THREE.Color(colorHex).multiplyScalar(intensity);
+    const mat = new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide });
+    const panel = new THREE.Mesh(new THREE.PlaneGeometry(size[0], size[1]), mat);
+    panel.position.set(pos[0], pos[1], pos[2]);
+    panel.lookAt(0, 0, 0);
+    envScene.add(panel);
+  };
+
+  addPanel(0xfafcff, 2.0, [4, 13, 6], [14, 10]);
+  addPanel(0xe4eff8, 1.35, [-12, 7, 5], [10, 7]);
+  addPanel(0xf8f4ec, 1.15, [12, 6, 4], [9, 6]);
+  addPanel(0xd8e4f0, 1.3, [-7, 6, -11], [10, 6]);
+
+  const rt = pmrem.fromScene(envScene, 0.035);
+  pmrem.dispose();
+  domeTex.dispose();
+  return rt.texture;
+}
+
+scene.environment = createStudioEnvironment(renderer);
+
+/**
+ * Computes intrinsic per-vertex geometric features (welded across UV seams):
+ * - aGeom.x: smoothed signed discrete mean curvature in [-1, 1] (+ convex ridges/domes, - concave folds/crevices)
+ * - aGeom.y: normalized radial distance from the creature's center of mass in [0, 1] (core mantle -> fin/tentacle tips)
+ */
+function computeGeometryFeatures(
+  vertices: Float32Array,
+  normals: Float32Array,
+  index: Uint32Array,
+  weld: Uint32Array,
+): Float32Array {
+  const vCount = weld.length;
+  let cx = 0;
+  let cy = 0;
+  let cz = 0;
+  let canonCount = 0;
+  for (let i = 0; i < vCount; i++) {
+    if (weld[i] === i) {
+      cx += vertices[i * 3]!;
+      cy += vertices[i * 3 + 1]!;
+      cz += vertices[i * 3 + 2]!;
+      canonCount++;
+    }
+  }
+  const invCount = 1 / Math.max(1, canonCount);
+  cx *= invCount;
+  cy *= invCount;
+  cz *= invCount;
+
+  // Accumulate 1-ring Laplacian vectors on canonical welded vertices
+  const lap = new Float32Array(vCount * 3);
+  const deg = new Uint32Array(vCount);
+  const triCount = index.length;
+  const addEdge = (u: number, v: number): void => {
+    const ui = u * 3;
+    const vi = v * 3;
+    lap[ui]! += vertices[vi]! - vertices[ui]!;
+    lap[ui + 1]! += vertices[vi + 1]! - vertices[ui + 1]!;
+    lap[ui + 2]! += vertices[vi + 2]! - vertices[ui + 2]!;
+    deg[u]!++;
+  };
+  for (let t = 0; t < triCount; t += 3) {
+    const a = weld[index[t]!]!;
+    const b = weld[index[t + 1]!]!;
+    const c = weld[index[t + 2]!]!;
+    addEdge(a, b);
+    addEdge(a, c);
+    addEdge(b, a);
+    addEdge(b, c);
+    addEdge(c, a);
+    addEdge(c, b);
+  }
+
+  let curv = new Float32Array(vCount);
+  let nextCurv = new Float32Array(vCount);
+  let maxR = 1e-6;
+  const radial = new Float32Array(vCount);
+  for (let i = 0; i < vCount; i++) {
+    if (weld[i] !== i) continue;
+    const d = deg[i]!;
+    const ii = i * 3;
+    if (d > 0) {
+      const lx = lap[ii]! / d;
+      const ly = lap[ii + 1]! / d;
+      const lz = lap[ii + 2]! / d;
+      curv[i] = -(normals[ii]! * lx + normals[ii + 1]! * ly + normals[ii + 2]! * lz);
+    }
+    const r = Math.hypot(vertices[ii]! - cx, vertices[ii + 1]! - cy, vertices[ii + 2]! - cz);
+    radial[i] = r;
+    if (r > maxR) maxR = r;
+  }
+
+  // Smooth discrete mean curvature over the welded mesh graph (4 Laplacian passes)
+  const smoothSum = new Float32Array(vCount);
+  for (let pass = 0; pass < 4; pass++) {
+    smoothSum.fill(0);
+    for (let t = 0; t < triCount; t += 3) {
+      const a = weld[index[t]!]!;
+      const b = weld[index[t + 1]!]!;
+      const c = weld[index[t + 2]!]!;
+      smoothSum[a]! += curv[b]! + curv[c]!;
+      smoothSum[b]! += curv[a]! + curv[c]!;
+      smoothSum[c]! += curv[a]! + curv[b]!;
+    }
+    for (let i = 0; i < vCount; i++) {
+      if (weld[i] !== i) continue;
+      const d = deg[i]!;
+      nextCurv[i] = d > 0 ? 0.5 * curv[i]! + 0.5 * (smoothSum[i]! / d) : curv[i]!;
+    }
+    const tmp = curv;
+    curv = nextCurv;
+    nextCurv = tmp;
+  }
+
+  let sqSum = 0;
+  for (let i = 0; i < vCount; i++) {
+    if (weld[i] === i) sqSum += curv[i]! * curv[i]!;
+  }
+  const rms = Math.sqrt(sqSum * invCount) || 1;
+  const invScale = 1 / (1.35 * rms);
+  const invMaxR = 1 / maxR;
+
+  const out = new Float32Array(vCount * 2);
+  for (let i = 0; i < vCount; i++) {
+    const canon = weld[i]!;
+    out[i * 2] = Math.tanh(curv[canon]! * invScale);
+    out[i * 2 + 1] = radial[canon]! * invMaxR;
+  }
+  return out;
+}
+
+const nacreMaterial = new THREE.MeshPhysicalMaterial({
+  color: 0xffffff,
+  roughness: 0.38,
+  metalness: 0.16,
+  iridescence: 0.8,
+  iridescenceIOR: 1.48,
+  iridescenceThicknessRange: [340, 510],
+  clearcoat: 0.18,
+  clearcoatRoughness: 0.28,
+  envMapIntensity: 0.8,
+  normalMap,
+  normalScale: new THREE.Vector2(1.35, -1.35),
+});
+nacreMaterial.onBeforeCompile = (shader) => {
+  shader.vertexShader = shader.vertexShader
+    .replace(
+      '#include <common>',
+      `#include <common>
+      attribute vec2 aGeom;
+      attribute vec3 aRestNorm;
+      varying vec2 vGeom;
+      varying vec3 vRestNorm;`,
+    )
+    .replace(
+      '#include <begin_vertex>',
+      `#include <begin_vertex>
+      vGeom = aGeom;
+      vRestNorm = aRestNorm;`,
+    );
+  shader.fragmentShader = shader.fragmentShader
+    .replace(
+      '#include <common>',
+      `#include <common>
+      varying vec2 vGeom;
+      varying vec3 vRestNorm;`,
+    )
+    .replace(
+      '#include <lights_physical_fragment>',
+      `#include <lights_physical_fragment>
+      float carvedSlope = clamp( length( normal - nonPerturbedNormal ) * 0.85, 0.0, 1.0 );
+      float dorsal = smoothstep( -0.45, 0.75, normalize( vRestNorm ).y );
+      float crevice = clamp( -vGeom.x, 0.0, 1.0 );
+      float ridge = smoothstep( 0.1, 0.85, vGeom.x );
+      float edgeThin = smoothstep( 0.35, 0.95, vGeom.y );
+
+      // Ancient celadon-slate & dark wet river-stone skin (linear space) — physically lit, never emissive
+      vec3 ventralCol = vec3( 0.20, 0.23, 0.21 );
+      vec3 dorsalCol = vec3( 0.09, 0.11, 0.11 );
+      vec3 skinBase = mix( ventralCol, dorsalCol, dorsal * ( 1.0 - edgeThin * 0.35 ) );
+
+      // Sumi-ink / wet obsidian depth in concave folds & carved grooves so every sculpted line reads crisply
+      float foldMask = clamp( crevice * 0.78 + carvedSlope * 0.35, 0.0, 1.0 );
+      skinBase = mix( skinBase, vec3( 0.014, 0.018, 0.020 ), foldMask * 0.65 );
+
+      // Subtle pale celadon-jade shift along thin outer fins & slender tentacle tips
+      skinBase = mix( skinBase, vec3( 0.17, 0.24, 0.22 ), edgeThin * 0.3 );
+      material.diffuseColor = skinBase * ( 1.0 - metalnessFactor );
+
+      #ifdef USE_IRIDESCENCE
+        // Geometry-driven thin-film interference tuned to celadon, deep teal, and tarnished antique bronze
+        float geomFactor = clamp( 0.45 + 0.34 * vGeom.x - 0.22 * vGeom.y + 0.20 * carvedSlope, 0.0, 1.0 );
+        material.iridescenceThickness = mix( iridescenceThicknessMinimum, iridescenceThicknessMaximum, geomFactor );
+        material.iridescence *= mix( 0.35, 1.0, smoothstep( -0.45, 0.35, vGeom.x ) );
+      #endif
+
+      // Supple wet-skin / carved-jade finish: matte in deep ink-like folds, softly damp on raised sculpted crests
+      material.roughness = clamp( material.roughness + 0.20 * crevice - 0.08 * ridge, 0.24, 0.74 );
+      #ifdef USE_CLEARCOAT
+        material.clearcoat *= mix( 0.3, 1.0, smoothstep( -0.3, 0.5, vGeom.x ) );
+      #endif`,
+    );
+};
+
 const materials: Record<MaterialMode, THREE.Material> = {
-  nacre: new THREE.MeshPhysicalMaterial({
-    color: 0xb7c2cc,
-    roughness: 0.32,
-    metalness: 0.08,
-    iridescence: 0.85,
-    iridescenceIOR: 1.38,
-    iridescenceThicknessRange: [180, 520],
-    clearcoat: 0.65,
-    clearcoatRoughness: 0.2,
-    normalMap,
-    normalScale: new THREE.Vector2(1, 1),
-  }),
-  dark: new THREE.MeshPhysicalMaterial({
-    color: 0x1d232c,
-    roughness: 0.26,
-    metalness: 0.12,
-    iridescence: 0.9,
-    iridescenceIOR: 1.45,
-    iridescenceThicknessRange: [220, 480],
-    clearcoat: 0.85,
-    clearcoatRoughness: 0.14,
-    normalMap,
-    normalScale: new THREE.Vector2(1.1, 1.1),
-  }),
-  clay: new THREE.MeshStandardMaterial({
-    color: 0x9e9589,
-    roughness: 0.68,
+  nacre: nacreMaterial,
+  neutral: new THREE.MeshStandardMaterial({
+    color: 0x9a9a9a,
+    roughness: 0.65,
     metalness: 0.0,
+    envMapIntensity: 0.35,
     normalMap,
-    normalScale: new THREE.Vector2(1, 1),
+    normalScale: new THREE.Vector2(1, -1),
   }),
   wire: new THREE.MeshBasicMaterial({
-    color: 0x67a4ff,
+    color: 0x7db3a4,
     wireframe: true,
   }),
 };
@@ -145,28 +419,28 @@ let frameReceivedAt = performance.now();
 let lastWorkerSentAt = performance.now();
 let workerIntervalMs = 20;
 let lastBlend = -1;
-let simStepMs = 0;
-let simHz = 0;
-let simFrames = 0;
 let currentSpeed = 0;
 let interactionMode: InteractionMode = 'orbit';
 
-const settings: SimSettings = {
-  paused: false,
-  autoSwim: false,
-  holdPlace: false,
-  lengthM: 400,
-  timeScale: 1,
-  pace: 0.2,
-  turn: 0,
-  climb: 0,
-  waves: 2.4,
-  swingDeg: 66,
-  breath: 0,
-  curls: 0.65,
-  looks: 0,
-  drifts: 1,
-};
+const settings: {
+  paused: boolean;
+  autoSwim: boolean;
+  holdPlace: boolean;
+  lengthM: number;
+  timeScale: number;
+  pace: number;
+  turn: number;
+  climb: number;
+  waves: number;
+  swingDeg: number;
+  breath: number;
+  curls: number;
+  looks: number;
+  drifts: number;
+  lookTarget?: Vec3 | undefined;
+  reachTarget?: Vec3 | undefined;
+  pillar?: SimSettings['pillar'] | undefined;
+} = { ...DEFAULTS };
 
 const worker = new Worker(new URL('./sim-worker.ts', import.meta.url), { type: 'module' });
 
@@ -174,10 +448,35 @@ function pushSettings(): void {
   worker.postMessage({ type: 'settings', settings });
 }
 
+function formatLength(m: number): string {
+  return m >= 1000 ? `${(m / 1000).toFixed(2).replace(/\.?0+$/, '')} km` : `${Math.round(m)} m`;
+}
+
+function updateStatus(): void {
+  if (!shenMesh) return;
+  const state = settings.paused
+    ? 'Paused'
+    : settings.holdPlace
+      ? 'Holding place'
+      : settings.autoSwim
+        ? 'Auto swimming'
+        : `${currentSpeed.toFixed(1)} m/s`;
+  statusEl.textContent = `${formatLength(settings.lengthM)} scale · ${state}`;
+}
+
+function resetCamera(): void {
+  const target = hasRenderPos ? lastRenderPos : new THREE.Vector3(0, 0, 0);
+  controls.target.copy(target);
+  camera.position.set(target.x + 4.5, target.y + 2.0, target.z + 5.2);
+  controls.update();
+}
+
 worker.onmessage = (event: MessageEvent) => {
   const msg = event.data;
   if (msg.type === 'error') {
-    statusEl.textContent = `Error: ${msg.message}`;
+    const errText = `Failed to load: ${msg.message}`;
+    statusEl.textContent = errText;
+    loadingText.textContent = errText;
     return;
   }
 
@@ -186,6 +485,7 @@ worker.onmessage = (event: MessageEvent) => {
     const normals = msg.normals as Float32Array;
     const index = msg.index as Uint32Array;
     const uv = msg.uv as Float32Array;
+    const weld = msg.weld as Uint32Array;
 
     prevPosBuf = vertices.slice();
     currPosBuf = vertices;
@@ -198,6 +498,8 @@ worker.onmessage = (event: MessageEvent) => {
     geometry.setAttribute('position', new THREE.BufferAttribute(vertices.slice(), 3));
     geometry.setAttribute('normal', new THREE.BufferAttribute(normals.slice(), 3));
     geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    geometry.setAttribute('aGeom', new THREE.BufferAttribute(computeGeometryFeatures(vertices, normals, index, weld), 2));
+    geometry.setAttribute('aRestNorm', new THREE.BufferAttribute(normals.slice(), 3));
     geometry.setIndex(new THREE.BufferAttribute(index, 1));
 
     shenMesh = new THREE.Mesh(geometry, materials.nacre);
@@ -211,11 +513,10 @@ worker.onmessage = (event: MessageEvent) => {
     currBodyPos.set(px, py, pz);
     lastRenderPos.set(px, py, pz);
     hasRenderPos = true;
-    controls.target.set(px, py, pz);
-    camera.position.set(px + 3.8, py + 1.8, pz + 4.4);
-    controls.update();
+    resetCamera();
 
-    statusEl.textContent = 'Ready';
+    loadingOverlay.classList.add('hidden');
+    updateStatus();
     pushSettings();
     return;
   }
@@ -226,7 +527,6 @@ worker.onmessage = (event: MessageEvent) => {
     if (!isReset) {
       const dtMs = Math.max(8, Math.min(120, now - frameReceivedAt));
       workerIntervalMs = workerIntervalMs * 0.7 + dtMs * 0.3;
-      simFrames++;
     }
     frameReceivedAt = now;
     lastBlend = -1;
@@ -276,7 +576,6 @@ worker.onmessage = (event: MessageEvent) => {
       hasPillarPos = false;
     }
 
-    simStepMs = msg.stepMs as number;
     currentSpeed = msg.speed as number;
   }
 };
@@ -309,14 +608,14 @@ function updateCursorTarget(clientX: number, clientY: number): void {
   if (interactionMode === 'look') {
     targetMarker.position.copy(hitPoint);
     targetMarker.visible = true;
-    (settings as { lookTarget?: Vec3 }).lookTarget = target;
+    settings.lookTarget = target;
   } else if (interactionMode === 'reach') {
     targetMarker.position.copy(hitPoint);
     targetMarker.visible = true;
-    (settings as { reachTarget?: Vec3 }).reachTarget = target;
+    settings.reachTarget = target;
   } else if (interactionMode === 'pillar') {
     pillarMesh.visible = true;
-    (settings as { pillar?: SimSettings['pillar'] }).pillar = {
+    settings.pillar = {
       at: [hitPoint.x, lastRenderPos.y, hitPoint.z],
       radius: pillarRadius,
       height: pillarHeight,
@@ -356,23 +655,63 @@ canvas.addEventListener('pointermove', (e) => {
 // Wire up UI controls
 const btnPlay = document.getElementById('btn-play') as HTMLButtonElement;
 const btnSculpture = document.getElementById('btn-sculpture') as HTMLButtonElement;
-const btnHold = document.getElementById('btn-hold') as HTMLButtonElement;
-const btnAuto = document.getElementById('btn-auto') as HTMLButtonElement;
+const btnPanelToggle = document.getElementById('btn-panel-toggle') as HTMLButtonElement;
+const btnResetCamera = document.getElementById('btn-reset-camera') as HTMLButtonElement;
+const btnResetAll = document.getElementById('btn-reset-all') as HTMLButtonElement;
+const panel = document.getElementById('panel') as HTMLElement;
 const selectMaterial = document.getElementById('select-material') as HTMLSelectElement;
-const selectMode = document.getElementById('select-mode') as HTMLSelectElement;
+const steeringSection = document.getElementById('steering-section') as HTMLElement;
+const steeringBadge = document.getElementById('steering-badge') as HTMLSpanElement;
+const modeButtons = [...document.querySelectorAll<HTMLButtonElement>('.mode-btn')];
+const swimButtons = [...document.querySelectorAll<HTMLButtonElement>('.swim-btn')];
 
-function togglePause(): void {
-  (settings as { paused: boolean }).paused = !settings.paused;
+function togglePause(force?: boolean): void {
+  settings.paused = force ?? !settings.paused;
   btnPlay.textContent = settings.paused ? 'Play' : 'Pause';
   btnPlay.classList.toggle('active', settings.paused);
+  updateStatus();
   pushSettings();
 }
 
-btnPlay.addEventListener('click', togglePause);
+function getTargetPanelOffset(): number {
+  if (panel.classList.contains('collapsed') || window.innerWidth <= 640) return 0;
+  return (panel.offsetWidth + 16) * 0.5;
+}
+
+let currentPanelOffset = 0;
+
+function applyCameraFraming(): void {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  camera.aspect = w / h;
+  if (Math.abs(currentPanelOffset) > 0.25) {
+    camera.setViewOffset(w, h, currentPanelOffset, 0, w, h);
+  } else {
+    camera.clearViewOffset();
+  }
+}
+
+currentPanelOffset = getTargetPanelOffset();
+applyCameraFraming();
+
+function togglePanel(): void {
+  const collapsed = panel.classList.toggle('collapsed');
+  btnPanelToggle.classList.toggle('active', !collapsed);
+  btnPanelToggle.setAttribute('aria-expanded', String(!collapsed));
+}
+
+btnPlay.addEventListener('click', () => togglePause());
+btnPanelToggle.addEventListener('click', togglePanel);
+btnResetCamera.addEventListener('click', resetCamera);
+
 window.addEventListener('keydown', (e) => {
-  if (e.code === 'Space' && e.target === document.body) {
+  const tag = (e.target as HTMLElement | null)?.tagName;
+  if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+  if (e.code === 'Space') {
     e.preventDefault();
     togglePause();
+  } else if (e.key === 'h' || e.key === 'H') {
+    togglePanel();
   }
 });
 
@@ -380,146 +719,187 @@ btnSculpture.addEventListener('click', () => {
   worker.postMessage({ type: 'resetSculpture' });
 });
 
-btnHold.addEventListener('click', () => {
-  const next = !settings.holdPlace;
-  (settings as { holdPlace: boolean; autoSwim: boolean }).holdPlace = next;
-  if (next) (settings as { autoSwim: boolean }).autoSwim = false;
-  btnHold.classList.toggle('active', settings.holdPlace);
-  btnAuto.classList.toggle('active', settings.autoSwim);
-  pushSettings();
-});
-
-btnAuto.addEventListener('click', () => {
-  const next = !settings.autoSwim;
-  (settings as { autoSwim: boolean; holdPlace: boolean }).autoSwim = next;
-  if (next) (settings as { holdPlace: boolean }).holdPlace = false;
-  btnAuto.classList.toggle('active', settings.autoSwim);
-  btnHold.classList.toggle('active', settings.holdPlace);
-  pushSettings();
-});
-
 selectMaterial.addEventListener('change', () => {
   if (shenMesh) shenMesh.material = materials[selectMaterial.value as MaterialMode];
 });
 
-selectMode.addEventListener('change', () => {
-  interactionMode = selectMode.value as InteractionMode;
-  targetMarker.visible = interactionMode === 'look' || interactionMode === 'reach';
-  pillarMesh.visible = interactionMode === 'pillar';
-  (settings as { lookTarget?: Vec3 }).lookTarget = undefined;
-  (settings as { reachTarget?: Vec3 }).reachTarget = undefined;
-  if (interactionMode === 'pillar') {
+function setInteractionMode(mode: InteractionMode): void {
+  interactionMode = mode;
+  for (const btn of modeButtons) {
+    btn.classList.toggle('active', btn.dataset.mode === mode);
+  }
+  const copy = MODE_COPY[mode];
+  modeDesc.textContent = copy.desc;
+  hintBar.textContent = copy.hint;
+
+  targetMarker.visible = false;
+  pillarMesh.visible = mode === 'pillar';
+  settings.lookTarget = undefined;
+  settings.reachTarget = undefined;
+  if (mode === 'pillar') {
     const px = lastRenderPos.x - 1.6;
     const pz = lastRenderPos.z + 2.4;
     prevPillarPos.set(px, lastRenderPos.y, pz);
     currPillarPos.set(px, lastRenderPos.y, pz);
     hasPillarPos = true;
     pillarMesh.position.set(px, lastRenderPos.y, pz);
-    (settings as { pillar?: SimSettings['pillar'] }).pillar = {
+    settings.pillar = {
       at: [px, lastRenderPos.y, pz],
       radius: pillarRadius,
       height: pillarHeight,
     };
   } else {
     hasPillarPos = false;
-    (settings as { pillar?: SimSettings['pillar'] }).pillar = undefined;
+    settings.pillar = undefined;
   }
   pushSettings();
-});
+}
+
+for (const btn of modeButtons) {
+  btn.addEventListener('click', () => setInteractionMode(btn.dataset.mode as InteractionMode));
+}
+
+function setSwimMode(mode: SwimMode): void {
+  settings.autoSwim = mode === 'auto';
+  settings.holdPlace = mode === 'hold';
+  for (const btn of swimButtons) {
+    btn.classList.toggle('active', btn.dataset.swim === mode);
+  }
+  steeringSection.classList.toggle('overridden', mode !== 'manual');
+  if (mode === 'auto') {
+    steeringBadge.textContent = 'Auto';
+    steeringBadge.hidden = false;
+  } else if (mode === 'hold') {
+    steeringBadge.textContent = 'Holding';
+    steeringBadge.hidden = false;
+  } else {
+    steeringBadge.hidden = true;
+  }
+  updateStatus();
+  pushSettings();
+}
+
+for (const btn of swimButtons) {
+  btn.addEventListener('click', () => setSwimMode(btn.dataset.swim as SwimMode));
+}
+
+interface SliderBinding {
+  readonly input: HTMLInputElement;
+  readonly set: (v: number) => void;
+}
+const sliderBindings: SliderBinding[] = [];
 
 function bindSlider(id: string, outId: string, format: (v: number) => string, onChange: (v: number) => void): void {
   const input = document.getElementById(id) as HTMLInputElement;
   const output = document.getElementById(outId) as HTMLOutputElement;
-  input.addEventListener('input', () => {
-    const v = Number(input.value);
+  const apply = (v: number, push: boolean): void => {
+    input.value = String(v);
     output.textContent = format(v);
     onChange(v);
-    pushSettings();
+    if (push) pushSettings();
+  };
+  input.addEventListener('input', () => apply(Number(input.value), true));
+  input.addEventListener('dblclick', () => {
+    const def = Number(input.dataset.default);
+    if (Number.isFinite(def)) apply(def, true);
   });
-}
-
-function formatLength(m: number): string {
-  return m >= 1000 ? `${(m / 1000).toFixed(2).replace(/\.?0+$/, '')} km` : `${Math.round(m)} m`;
+  sliderBindings.push({ input, set: (v) => apply(v, false) });
 }
 
 const lengthSlider = document.getElementById('ctl-length') as HTMLInputElement;
 const lengthOut = document.getElementById('val-length') as HTMLOutputElement;
 const scaleButtons = [...document.querySelectorAll<HTMLButtonElement>('.scale-btn')];
 
-function setLengthM(m: number): void {
+function setLengthM(m: number, push = true): void {
   const clamped = Math.max(4, Math.min(1600, m));
-  (settings as { lengthM: number }).lengthM = clamped;
+  settings.lengthM = clamped;
   lengthSlider.value = Math.log10(clamped).toFixed(4);
   lengthOut.textContent = formatLength(clamped);
   for (const btn of scaleButtons) {
     const target = Number(btn.dataset.length);
     btn.classList.toggle('active', Math.abs(target - clamped) / target < 0.03);
   }
-  pushSettings();
+  updateStatus();
+  if (push) pushSettings();
 }
 
 lengthSlider.addEventListener('input', () => {
   setLengthM(Math.pow(10, Number(lengthSlider.value)));
 });
+lengthSlider.addEventListener('dblclick', () => setLengthM(DEFAULTS.lengthM));
 for (const btn of scaleButtons) {
   btn.addEventListener('click', () => setLengthM(Number(btn.dataset.length)));
 }
 
+const fmtPct = (v: number) => `${Math.round(v * 100)}%`;
+const fmtTurn = (v: number) => {
+  const p = Math.round(v * 100);
+  return p === 0 ? 'Center' : `${Math.abs(p)}% ${p > 0 ? 'R' : 'L'}`;
+};
+const fmtClimb = (v: number) => {
+  const p = Math.round(v * 100);
+  return p === 0 ? 'Level' : `${Math.abs(p)}% ${p > 0 ? 'Up' : 'Dn'}`;
+};
+
 bindSlider('ctl-speed', 'val-speed', (v) => `${v.toFixed(v % 1 === 0 ? 1 : 2)}×`, (v) => {
-  (settings as { timeScale: number }).timeScale = v;
+  settings.timeScale = v;
 });
 
-bindSlider('ctl-pace', 'val-pace', (v) => v.toFixed(2), (v) => {
-  (settings as { autoSwim: boolean; holdPlace: boolean; pace: number }).autoSwim = false;
-  (settings as { holdPlace: boolean }).holdPlace = false;
-  btnAuto.classList.remove('active');
-  btnHold.classList.remove('active');
-  (settings as { pace: number }).pace = v;
+bindSlider('ctl-pace', 'val-pace', fmtPct, (v) => {
+  if (settings.autoSwim || settings.holdPlace) setSwimMode('manual');
+  settings.pace = v;
 });
-bindSlider('ctl-turn', 'val-turn', (v) => v.toFixed(2), (v) => {
-  (settings as { autoSwim: boolean; holdPlace: boolean; turn: number }).autoSwim = false;
-  (settings as { holdPlace: boolean }).holdPlace = false;
-  btnAuto.classList.remove('active');
-  btnHold.classList.remove('active');
-  (settings as { turn: number }).turn = v;
+bindSlider('ctl-turn', 'val-turn', fmtTurn, (v) => {
+  if (settings.autoSwim || settings.holdPlace) setSwimMode('manual');
+  settings.turn = v;
 });
-bindSlider('ctl-climb', 'val-climb', (v) => v.toFixed(2), (v) => {
-  (settings as { autoSwim: boolean; holdPlace: boolean; climb: number }).autoSwim = false;
-  (settings as { holdPlace: boolean }).holdPlace = false;
-  btnAuto.classList.remove('active');
-  btnHold.classList.remove('active');
-  (settings as { climb: number }).climb = v;
+bindSlider('ctl-climb', 'val-climb', fmtClimb, (v) => {
+  if (settings.autoSwim || settings.holdPlace) setSwimMode('manual');
+  settings.climb = v;
 });
 bindSlider('ctl-waves', 'val-waves', (v) => v.toFixed(1), (v) => {
-  (settings as { waves: number }).waves = v;
+  settings.waves = v;
 });
 bindSlider('ctl-swing', 'val-swing', (v) => `${v.toFixed(0)}°`, (v) => {
-  (settings as { swingDeg: number }).swingDeg = v;
+  settings.swingDeg = v;
 });
-bindSlider('ctl-breath', 'val-breath', (v) => v.toFixed(2), (v) => {
-  (settings as { breath: number }).breath = v;
+bindSlider('ctl-breath', 'val-breath', fmtPct, (v) => {
+  settings.breath = v;
 });
-bindSlider('ctl-curls', 'val-curls', (v) => v.toFixed(2), (v) => {
-  (settings as { curls: number }).curls = v;
+bindSlider('ctl-curls', 'val-curls', fmtPct, (v) => {
+  settings.curls = v;
 });
-bindSlider('ctl-looks', 'val-looks', (v) => v.toFixed(2), (v) => {
-  (settings as { looks: number }).looks = v;
+bindSlider('ctl-looks', 'val-looks', fmtPct, (v) => {
+  settings.looks = v;
 });
-bindSlider('ctl-drifts', 'val-drifts', (v) => v.toFixed(2), (v) => {
-  (settings as { drifts: number }).drifts = v;
+bindSlider('ctl-drifts', 'val-drifts', fmtPct, (v) => {
+  settings.drifts = v;
+});
+
+btnResetAll.addEventListener('click', () => {
+  togglePause(false);
+  setInteractionMode('orbit');
+  setLengthM(DEFAULTS.lengthM, false);
+  for (const b of sliderBindings) {
+    const def = Number(b.input.dataset.default);
+    if (Number.isFinite(def)) b.set(def);
+  }
+  setSwimMode('manual');
+  selectMaterial.value = 'nacre';
+  if (shenMesh) shenMesh.material = materials.nacre;
+  updateStatus();
+  pushSettings();
 });
 
 window.addEventListener('resize', () => {
-  camera.aspect = window.innerWidth / window.innerHeight;
-  camera.updateProjectionMatrix();
+  currentPanelOffset = getTargetPanelOffset();
+  applyCameraFraming();
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
 
 // Main render loop
 let lastFrame = performance.now();
-let fpsAcc = 0;
-let fpsFrames = 0;
-let displayedFps = 60;
+let statusAcc = 0;
 
 const interpPos = new THREE.Vector3();
 
@@ -528,18 +908,10 @@ function tick(now: number): void {
   const dt = Math.min((now - lastFrame) / 1000, 0.05);
   lastFrame = now;
 
-  fpsAcc += dt;
-  fpsFrames++;
-  if (fpsAcc >= 0.5) {
-    displayedFps = Math.round(fpsFrames / fpsAcc);
-    simHz = Math.round(simFrames / fpsAcc);
-    fpsAcc = 0;
-    fpsFrames = 0;
-    simFrames = 0;
-    if (shenMesh) {
-      const slowdown = Math.sqrt(settings.lengthM / 4);
-      statusEl.textContent = `${displayedFps} fps · ${formatLength(settings.lengthM)} (${slowdown.toFixed(1)}× slower) · ${currentSpeed.toFixed(1)} m/s`;
-    }
+  statusAcc += dt;
+  if (statusAcc >= 0.5) {
+    statusAcc = 0;
+    updateStatus();
   }
 
   if (shenMesh && geometry && prevPosBuf && currPosBuf && prevNormBuf && currNormBuf) {
@@ -597,6 +969,13 @@ function tick(now: number): void {
         worker.postMessage({ type: 'step', dt: simDt });
       }
     }
+  }
+
+  const targetOffset = getTargetPanelOffset();
+  if (Math.abs(targetOffset - currentPanelOffset) > 0.25) {
+    currentPanelOffset += (targetOffset - currentPanelOffset) * Math.min(1, dt * 12);
+    if (Math.abs(targetOffset - currentPanelOffset) <= 0.25) currentPanelOffset = targetOffset;
+    applyCameraFraming();
   }
 
   controls.update();
