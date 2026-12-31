@@ -4,7 +4,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { Vec3 } from '../movement/src/index.ts';
 import type { SimSettings } from './sim-worker.ts';
 
-type MaterialMode = 'nacre' | 'neutral' | 'wire';
+type MaterialMode = 'nacre' | 'cuttlefish' | 'neutral' | 'wire';
 type InteractionMode = 'orbit' | 'look' | 'reach' | 'pillar';
 type SwimMode = 'manual' | 'auto' | 'hold';
 
@@ -384,8 +384,201 @@ nacreMaterial.onBeforeCompile = (shader) => {
     );
 };
 
+const cuttlefishMaterial = new THREE.MeshPhysicalMaterial({
+  color: 0xffffff,
+  roughness: 0.28,
+  metalness: 0.14,
+  iridescence: 0.95,
+  iridescenceIOR: 1.5,
+  iridescenceThicknessRange: [260, 620],
+  clearcoat: 0.62,
+  clearcoatRoughness: 0.14,
+  envMapIntensity: 0.95,
+  normalMap,
+  normalScale: new THREE.Vector2(1.25, -1.25),
+});
+cuttlefishMaterial.onBeforeCompile = (shader) => {
+  shader.vertexShader = shader.vertexShader
+    .replace(
+      '#include <common>',
+      `#include <common>
+      attribute vec2 aGeom;
+      attribute vec3 aRestNorm;
+      attribute vec3 aRestPos;
+      attribute vec4 aEye;
+      varying vec2 vGeom;
+      varying vec3 vRestNorm;
+      varying vec3 vRestPos;
+      varying vec4 vEye;`,
+    )
+    .replace(
+      '#include <begin_vertex>',
+      `#include <begin_vertex>
+      vGeom = aGeom;
+      vRestNorm = aRestNorm;
+      vRestPos = aRestPos;
+      vEye = aEye;`,
+    );
+  shader.fragmentShader = shader.fragmentShader
+    .replace(
+      '#include <common>',
+      `#include <common>
+      varying vec2 vGeom;
+      varying vec3 vRestNorm;
+      varying vec3 vRestPos;
+      varying vec4 vEye;
+
+      vec3 cfHash3( vec3 p ) {
+        p = vec3(
+          dot( p, vec3( 127.1, 311.7, 74.7 ) ),
+          dot( p, vec3( 269.5, 183.3, 246.1 ) ),
+          dot( p, vec3( 113.5, 271.9, 124.6 ) )
+        );
+        return fract( sin( p ) * 43758.5453123 );
+      }
+
+      // Returns (minDist, cellHashA, cellHashB) for a 3D organic Voronoi cellular field.
+      vec3 cfVoronoi( vec3 x ) {
+        vec3 n = floor( x );
+        vec3 f = fract( x );
+        float md = 8.0;
+        vec3 bestH = vec3( 0.0 );
+        for ( int k = -1; k <= 1; k++ ) {
+          for ( int j = -1; j <= 1; j++ ) {
+            for ( int i = -1; i <= 1; i++ ) {
+              vec3 g = vec3( float( i ), float( j ), float( k ) );
+              vec3 h = cfHash3( n + g );
+              vec3 r = g + ( 0.14 + 0.72 * h ) - f;
+              float d = dot( r, r );
+              if ( d < md ) {
+                md = d;
+                bestH = h;
+              }
+            }
+          }
+        }
+        return vec3( sqrt( md ), bestH.x, bestH.y );
+      }`,
+    )
+    .replace(
+      '#include <normal_fragment_maps>',
+      `#include <normal_fragment_maps>
+      // Keep the cuttlefish cornea glassy-smooth without stone-carving bumps.
+      float cfEyeCornea = smoothstep( 0.62, 0.90, vEye.z );
+      normal = normalize( mix( normal, nonPerturbedNormal, cfEyeCornea ) );`,
+    )
+    .replace(
+      '#include <lights_physical_fragment>',
+      `#include <lights_physical_fragment>
+      float carvedSlope = clamp( length( normal - nonPerturbedNormal ) * 0.85, 0.0, 1.0 );
+      float dorsal = smoothstep( -0.48, 0.42, normalize( vRestNorm ).y );
+      float crevice = clamp( -vGeom.x, 0.0, 1.0 );
+      float eyeBlend = smoothstep( 0.68, 0.90, vEye.z );
+      float nDotV = clamp( abs( dot( normal, normalize( vViewPosition ) ) ), 0.0, 1.0 );
+
+      // --- 1. Cuttlefish velvety dark-umber dermis + pale translucent ventral folds ---
+      vec3 p = vRestPos;
+      vec3 mottle = cfVoronoi( p * 6.5 );
+      vec3 darkDermis = mix( vec3( 0.022, 0.014, 0.011 ), vec3( 0.042, 0.027, 0.020 ), mottle.y );
+      vec3 paleVentral = vec3( 0.17, 0.21, 0.20 );
+      vec3 skinBase = mix( paleVentral, darkDermis, dorsal );
+      float foldDark = clamp( crevice * 0.72 + carvedSlope * 0.30, 0.0, 1.0 );
+      skinBase = mix( skinBase, vec3( 0.008, 0.006, 0.005 ), foldDark * 0.65 );
+
+      // --- 2. Multi-scale iridescent leucophore / iridophore spots (3D rest-pose, seam-free) ---
+      // Primary elongated spots (slightly stretched front-to-back along Z like real cuttlefish)
+      vec3 vMain = cfVoronoi( p * vec3( 14.0, 14.0, 9.2 ) );
+      float mainPresent = step( 0.28, vMain.y );
+      float mainRadius = mix( 0.18, 0.38, vMain.z );
+      float mainCore = smoothstep( mainRadius, mainRadius * 0.15, vMain.x ) * mainPresent;
+      float mainHalo = smoothstep( mainRadius * 1.45, mainRadius * 0.25, vMain.x ) * mainPresent;
+
+      // Secondary sparkling pinpoint iridophore flecks
+      vec3 vFine = cfVoronoi( p * 36.0 + vec3( 4.1, 1.7, 9.3 ) );
+      float finePresent = step( 0.42, vFine.y );
+      float fineSpot = smoothstep( 0.28, 0.06, vFine.x ) * finePresent;
+
+      // Ultra-fine starlight micro-glitter around spots
+      vec3 vMicro = cfVoronoi( p * 68.0 + vec3( 11.2, 5.4, 2.8 ) );
+      float microGlint = smoothstep( 0.24, 0.05, vMicro.x ) * step( 0.56, vMicro.y );
+
+      // Soft pale-mint ocelli on ventral/lower-cheek zones
+      vec3 vVent = cfVoronoi( p * 11.5 + vec3( 2.3, 7.1, 3.7 ) );
+      float ventSpot = smoothstep( 0.36, 0.08, vVent.x ) * step( 0.30, vVent.y ) * ( 1.0 - dorsal );
+
+      // Iridescent spot palette: emerald green, aqua-turquoise, warm champagne-gold, pearl white
+      float phase = vMain.z * 6.2831 + ( 1.0 - nDotV ) * 3.2;
+      vec3 colEmerald = vec3( 0.24, 0.92, 0.58 );
+      vec3 colAqua    = vec3( 0.22, 0.85, 0.90 );
+      vec3 colGold    = vec3( 0.98, 0.74, 0.32 );
+      vec3 colPearl   = vec3( 0.85, 0.96, 0.92 );
+      vec3 spotTint = mix( colEmerald, colAqua, 0.5 + 0.5 * sin( phase ) );
+      spotTint = mix( spotTint, colGold, smoothstep( 0.55, 0.95, sin( phase + 2.1 ) ) * 0.75 );
+      spotTint = mix( spotTint, colPearl, mainCore * 0.55 );
+
+      float finePhase = vFine.z * 6.2831 + ( 1.0 - nDotV ) * 4.0;
+      vec3 fineTint = mix( colEmerald, colGold, 0.5 + 0.5 * sin( finePhase ) );
+      fineTint = mix( fineTint, colAqua, 0.5 + 0.5 * cos( finePhase * 1.3 ) );
+
+      float spotMask = clamp( mainHalo * 0.85 + fineSpot * 0.90 + microGlint * 0.65, 0.0, 1.0 );
+      vec3 spotCol = spotTint * mainHalo * 0.62 + fineTint * fineSpot * 0.65 + colPearl * microGlint * 0.45;
+      skinBase = mix( skinBase, vec3( 0.26, 0.52, 0.38 ), ventSpot * 0.55 );
+      skinBase += spotCol * ( 0.45 + 0.55 * dorsal ) * ( 1.0 - eyeBlend );
+
+      // --- 3. Iconic iridescent cuttlefish eye with W-shaped pupil ---
+      vec2 euv = vEye.xy;
+      float er = length( euv );
+      // Classic cuttlefish W-pupil curve (arches up in the center, curls up at both tips)
+      float wx = euv.x;
+      float wArch = -0.05 + 0.13 * cos( clamp( wx, -0.68, 0.68 ) * 4.9 );
+      float wTips = 0.22 * pow( clamp( abs( wx ) / 0.58, 0.0, 1.0 ), 3.0 );
+      float wCenterY = wArch + wTips;
+      float wHalfH = mix( 0.115, 0.055, clamp( abs( wx ) / 0.62, 0.0, 1.0 ) );
+      float wEndMask = smoothstep( 0.60, 0.46, abs( wx ) );
+      float pupilDist = abs( euv.y - wCenterY ) - wHalfH * wEndMask;
+      float pupilMask = smoothstep( 0.035, -0.025, pupilDist ) * wEndMask;
+
+      // Chartreuse-lime / gold iridescent inner rim hugging the upper W-arch
+      float upperRimBand = smoothstep( 0.16, 0.02, abs( euv.y - ( wCenterY + wHalfH + 0.05 ) ) )
+                         * smoothstep( 0.50, 0.24, abs( wx ) ) * ( 1.0 - pupilMask );
+
+      // Pearlescent silver-white lower iris -> warm copper-gold champagne upper brow
+      vec3 irisLower = vec3( 0.68, 0.75, 0.72 );
+      vec3 irisUpper = vec3( 0.84, 0.60, 0.42 );
+      float upperGrad = smoothstep( 0.08, 0.62, euv.y );
+      vec3 irisCol = mix( irisLower, irisUpper, upperGrad );
+      irisCol = mix( irisCol, vec3( 0.74, 0.88, 0.26 ), upperRimBand * 0.92 );
+
+      // Subtle dark limbal frame around the eyeball rim
+      float limbal = smoothstep( 0.80, 0.98, er );
+      irisCol = mix( irisCol, vec3( 0.05, 0.06, 0.06 ), limbal * 0.78 );
+      vec3 eyeCol = mix( irisCol, vec3( 0.004, 0.004, 0.005 ), pupilMask );
+
+      vec3 finalBase = mix( skinBase, eyeCol, eyeBlend );
+      float localMetal = mix( 0.10 + spotMask * 0.36, mix( 0.42, 0.02, pupilMask ), eyeBlend );
+      material.diffuseColor = finalBase * ( 1.0 - localMetal );
+      material.specularColor = mix( vec3( 0.04 ), finalBase, localMetal );
+
+      #ifdef USE_IRIDESCENCE
+        float spotThick = mix( 290.0, 580.0, fract( vMain.z * 1.7 + vFine.z * 0.6 ) );
+        float eyeThick = mix( 340.0, 510.0, upperGrad );
+        material.iridescenceThickness = mix( mix( 380.0, spotThick, spotMask ), eyeThick, eyeBlend );
+        material.iridescence = mix( 0.18 + spotMask * 0.82, mix( 0.95, 0.15, pupilMask ), eyeBlend );
+      #endif
+
+      // Wet glossy mucus finish: very slick on cornea & spots, velvety-damp on dark dermis
+      float bodyRough = clamp( 0.32 + 0.16 * crevice - 0.14 * spotMask, 0.14, 0.62 );
+      material.roughness = mix( bodyRough, mix( 0.14, 0.05, pupilMask ), eyeBlend );
+      #ifdef USE_CLEARCOAT
+        material.clearcoat = mix( 0.55 + spotMask * 0.30, 1.0, eyeBlend );
+        material.clearcoatRoughness = mix( 0.14, 0.04, eyeBlend );
+      #endif`,
+    );
+};
+
 const materials: Record<MaterialMode, THREE.Material> = {
   nacre: nacreMaterial,
+  cuttlefish: cuttlefishMaterial,
   neutral: new THREE.MeshStandardMaterial({
     color: 0x9a9a9a,
     roughness: 0.65,
@@ -490,6 +683,7 @@ worker.onmessage = (event: MessageEvent) => {
     const index = msg.index as Uint32Array;
     const uv = msg.uv as Float32Array;
     const weld = msg.weld as Uint32Array;
+    const eyeData = msg.eyeData as Float32Array;
 
     prevPosBuf = vertices.slice();
     currPosBuf = vertices;
@@ -504,6 +698,8 @@ worker.onmessage = (event: MessageEvent) => {
     geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     geometry.setAttribute('aGeom', new THREE.BufferAttribute(computeGeometryFeatures(vertices, normals, index, weld), 2));
     geometry.setAttribute('aRestNorm', new THREE.BufferAttribute(normals.slice(), 3));
+    geometry.setAttribute('aRestPos', new THREE.BufferAttribute(vertices.slice(), 3));
+    geometry.setAttribute('aEye', new THREE.BufferAttribute(eyeData, 4));
     geometry.setIndex(new THREE.BufferAttribute(index, 1));
 
     shenMesh = new THREE.Mesh(geometry, materials.nacre);
