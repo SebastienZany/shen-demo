@@ -30,15 +30,20 @@ function movementDataPlugin(): Plugin {
       });
     },
     closeBundle() {
+      if (process.env.VITE_DATA_BASE) return;
       const target = resolve(outDir, 'data');
       mkdirSync(target, { recursive: true });
-      for (const name of DATA_FILES) copyFileSync(resolve(dataDir, name), resolve(target, name));
+      for (const name of DATA_FILES) {
+        const src = resolve(dataDir, name);
+        if (existsSync(src)) copyFileSync(src, resolve(target, name));
+      }
     },
   };
 }
 
 export default defineConfig({
   root: '.',
+  base: process.env.VITE_BASE || '/',
   plugins: [movementDataPlugin()],
   worker: { format: 'es' },
   build: {

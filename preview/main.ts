@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { Vec3 } from '../movement/src/index.ts';
@@ -122,7 +123,8 @@ targetMarker.visible = false;
 scene.add(targetMarker);
 
 // Normal map from the sculpture
-const normalMap = new THREE.TextureLoader().load('/data/carving.jpg');
+const carvingUrl = import.meta.env.VITE_CARVING_URL || new URL('data/carving.jpg', window.location.href).href;
+const normalMap = new THREE.TextureLoader().load(carvingUrl);
 normalMap.flipY = false;
 normalMap.colorSpace = THREE.NoColorSpace;
 normalMap.anisotropy = 8;
@@ -582,7 +584,8 @@ worker.onmessage = (event: MessageEvent) => {
   }
 };
 
-worker.postMessage({ type: 'init', baseUrl: window.location.href });
+const dataBaseUrl = new URL(import.meta.env.VITE_DATA_BASE || 'data/', window.location.href).href;
+worker.postMessage({ type: 'init', baseUrl: dataBaseUrl });
 
 // Pointer interaction for Look / Reach / Pillar modes
 const raycaster = new THREE.Raycaster();

@@ -233,8 +233,8 @@ self.onmessage = async (event: MessageEvent<Incoming>) => {
   if (msg.type === 'init') {
     try {
       const [headRes, binRes] = await Promise.all([
-        fetch(new URL('data/shen.json', msg.baseUrl)),
-        fetch(new URL('data/shen.bin', msg.baseUrl)),
+        fetch(new URL('shen.json', msg.baseUrl)),
+        fetch(new URL('shen.bin', msg.baseUrl)),
       ]);
       if (!headRes.ok || !binRes.ok) throw new Error('Failed to fetch creature data');
       const [head, bin] = await Promise.all([headRes.text(), binRes.arrayBuffer()]);
