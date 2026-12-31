@@ -42,8 +42,6 @@ const SIM_LENGTH_M = 4;
 let creature: Creature | undefined;
 let shen: Shen | undefined;
 let uvWeld: Uint32Array | undefined;
-let vertexUvWeight: Float32Array | undefined;
-let dominantUvWinding = -1;
 let scale = 1;
 let centerX = 0;
 let centerY = 0;
@@ -135,94 +133,26 @@ function computeWeldedNormals(
 }
 
 let tanScratchT: Float32Array | undefined;
-let tanUvWeight: Float32Array | undefined;
-let tanUvWeightNext: Float32Array | undefined;
-let tanUvCount: Uint16Array | undefined;
+let tanScratchB: Float32Array | undefined;
 
-/**
- * Computes smooth per-vertex UV-quality weight in [0, 1]:
- * 1.0 on healthy consistently-wound UV regions, 0.0 on vertices touching
- * collapsed (|det| < 1e-11) or mirrored UV triangles, smoothed 3 passes
- * across edges so normal-map / bump detail fades smoothly without per-triangle shards.
- */
-function buildVertexUvWeight(
-  uv: Float32Array,
-  index: Uint32Array,
-  weld: Uint32Array,
-): Float32Array {
-  const vCount = weld.length;
-  const triCount = index.length;
-  // Determine dominant UV winding sign across the atlas
-  let signedArea = 0;
-  for (let t = 0; t < triCount; t += 3) {
-    const ia = index[t]!, ib = index[t + 1]!, ic = index[t + 2]!;
-    signedArea += (uv[ib * 2]! - uv[ia * 2]!) * (uv[ic * 2 + 1]! - uv[ia * 2 + 1]!)
-      - (uv[ic * 2]! - uv[ia * 2]!) * (uv[ib * 2 + 1]! - uv[ia * 2 + 1]!);
-  }
-  const winding = signedArea >= 0 ? 1 : -1;
-
-  const w = new Float32Array(vCount);
-  w.fill(1);
-  for (let t = 0; t < triCount; t += 3) {
-    const ia = index[t]!, ib = index[t + 1]!, ic = index[t + 2]!;
-    const du1 = uv[ib * 2]! - uv[ia * 2]!, dv1 = uv[ib * 2 + 1]! - uv[ia * 2 + 1]!;
-    const du2 = uv[ic * 2]! - uv[ia * 2]!, dv2 = uv[ic * 2 + 1]! - uv[ia * 2 + 1]!;
-    const det = du1 * dv2 - du2 * dv1;
-    // Mark vertices of collapsed or mirrored UV triangles as 0
-    if (det * winding <= 1e-10) {
-      w[weld[ia]!] = 0;
-      w[weld[ib]!] = 0;
-      w[weld[ic]!] = 0;
-    }
-  }
-  for (let i = 0; i < vCount; i++) w[i] = w[weld[i]!]!;
-
-  // Smooth 3 passes across welded triangle edges so transitions are gradual
-  const next = new Float32Array(vCount);
-  const count = new Uint16Array(vCount);
-  for (let pass = 0; pass < 3; pass++) {
-    next.fill(0);
-    count.fill(0);
-    for (let t = 0; t < triCount; t += 3) {
-      const a = weld[index[t]!]!, b = weld[index[t + 1]!]!, c = weld[index[t + 2]!]!;
-      const avg = (w[a]! + w[b]! + w[c]!) / 3;
-      next[a]! += avg; count[a]! += 1;
-      next[b]! += avg; count[b]! += 1;
-      next[c]! += avg; count[c]! += 1;
-    }
-    for (let i = 0; i < vCount; i++) {
-      if (weld[i]! === i) {
-        const c = count[i]!;
-        // Keep zero-marked vertices strictly 0 so broken triangles never leak back in
-        w[i] = w[i]! === 0 ? 0 : (c > 0 ? next[i]! / c : w[i]!);
-      }
-    }
-    for (let i = 0; i < vCount; i++) w[i] = w[weld[i]!]!;
-  }
-  return w;
-}
-
-/**
- * Computes smooth welded per-vertex tangents:
- * xyz = unit +u tangent (accumulated only from healthy consistently-wound triangles),
- * w   = smooth per-vertex UV quality weight in [0, 1] (0 on mirrored/collapsed UV patches).
- */
+/** Computes smooth UV-welded per-vertex tangents (xyz = +u tangent, w = +v bitangent handedness). */
 function computeWeldedTangents(
   positions: Float32Array,
   normals: Float32Array,
   uv: Float32Array,
   index: Uint32Array,
   weld: Uint32Array,
-  uvWeight: Float32Array,
-  dominantWinding: number,
   out: Float32Array,
 ): void {
   const vCount = weld.length;
   if (!tanScratchT || tanScratchT.length !== vCount * 3) {
     tanScratchT = new Float32Array(vCount * 3);
+    tanScratchB = new Float32Array(vCount * 3);
   }
   const accT = tanScratchT;
+  const accB = tanScratchB!;
   accT.fill(0);
+  accB.fill(0);
 
   const triCount = index.length;
   for (let t = 0; t < triCount; t += 3) {
@@ -234,19 +164,26 @@ function computeWeldedTangents(
     const du2 = uv[ic * 2]! - uv[ia * 2]!;
     const dv2 = uv[ic * 2 + 1]! - uv[ia * 2 + 1]!;
     const det = du1 * dv2 - du2 * dv1;
-    if (det * dominantWinding <= 1e-12) continue;
+    if (Math.abs(det) < 1e-14) continue;
+    const sign = det > 0 ? 1 : -1;
 
     const a = ia * 3, b = ib * 3, c = ic * 3;
     const e1x = positions[b]! - positions[a]!, e1y = positions[b + 1]! - positions[a + 1]!, e1z = positions[b + 2]! - positions[a + 2]!;
     const e2x = positions[c]! - positions[a]!, e2y = positions[c + 1]! - positions[a + 1]!, e2z = positions[c + 2]! - positions[a + 2]!;
 
-    const tx = dominantWinding * (e1x * dv2 - e2x * dv1);
-    const ty = dominantWinding * (e1y * dv2 - e2y * dv1);
-    const tz = dominantWinding * (e1z * dv2 - e2z * dv1);
+    const tx = sign * (e1x * dv2 - e2x * dv1);
+    const ty = sign * (e1y * dv2 - e2y * dv1);
+    const tz = sign * (e1z * dv2 - e2z * dv1);
+    const bx = sign * (e2x * du1 - e1x * du2);
+    const by = sign * (e2y * du1 - e1y * du2);
+    const bz = sign * (e2z * du1 - e1z * du2);
 
     accT[a]! += tx; accT[a + 1]! += ty; accT[a + 2]! += tz;
     accT[b]! += tx; accT[b + 1]! += ty; accT[b + 2]! += tz;
     accT[c]! += tx; accT[c + 1]! += ty; accT[c + 2]! += tz;
+    accB[a]! += bx; accB[a + 1]! += by; accB[a + 2]! += bz;
+    accB[b]! += bx; accB[b + 1]! += by; accB[b + 2]! += bz;
+    accB[c]! += bx; accB[c + 1]! += by; accB[c + 2]! += bz;
   }
 
   for (let i = 0; i < vCount; i++) {
@@ -254,6 +191,7 @@ function computeWeldedTangents(
     if (canon !== i) {
       const ci = canon * 3, ii = i * 3;
       accT[ci]! += accT[ii]!; accT[ci + 1]! += accT[ii + 1]!; accT[ci + 2]! += accT[ii + 2]!;
+      accB[ci]! += accB[ii]!; accB[ci + 1]! += accB[ii + 1]!; accB[ci + 2]! += accB[ii + 2]!;
     }
   }
 
@@ -270,7 +208,12 @@ function computeWeldedTangents(
     const o4 = i * 4;
     if (tLen > 1e-12) {
       const inv = 1 / tLen;
-      out[o4] = tx * inv; out[o4 + 1] = ty * inv; out[o4 + 2] = tz * inv; out[o4 + 3] = uvWeight[i]!;
+      tx *= inv; ty *= inv; tz *= inv;
+      const cx = ny * tz - nz * ty;
+      const cy = nz * tx - nx * tz;
+      const cz = nx * ty - ny * tx;
+      const w = cx * accB[ii]! + cy * accB[ii + 1]! + cz * accB[ii + 2]! < 0 ? -1 : 1;
+      out[o4] = tx; out[o4 + 1] = ty; out[o4 + 2] = tz; out[o4 + 3] = w;
     } else {
       const ux = Math.abs(ny) < 0.99 ? 0 : 1;
       const uy = Math.abs(ny) < 0.99 ? 1 : 0;
@@ -278,7 +221,7 @@ function computeWeldedTangents(
       const fy = -ux * nz;
       const fz = ux * ny - uy * nx;
       const inv = 1 / (Math.hypot(fx, fy, fz) || 1);
-      out[o4] = fx * inv; out[o4 + 1] = fy * inv; out[o4 + 2] = fz * inv; out[o4 + 3] = 0;
+      out[o4] = fx * inv; out[o4 + 1] = fy * inv; out[o4 + 2] = fz * inv; out[o4 + 3] = 1;
     }
   }
 
@@ -289,7 +232,7 @@ function computeWeldedTangents(
       out[i4] = out[c4]!;
       out[i4 + 1] = out[c4 + 1]!;
       out[i4 + 2] = out[c4 + 2]!;
-      out[i4 + 3] = uvWeight[i]!;
+      out[i4 + 3] = out[c4 + 3]!;
     }
   }
 }
@@ -345,14 +288,6 @@ self.onmessage = async (event: MessageEvent<Incoming>) => {
           }
           uvWeld[i] = canon;
         }
-        vertexUvWeight = buildVertexUvWeight(creature.uv, creature.index, creature.weld);
-        let area = 0;
-        for (let t = 0; t < creature.index.length; t += 3) {
-          const ia = creature.index[t]!, ib = creature.index[t + 1]!, ic = creature.index[t + 2]!;
-          area += (creature.uv[ib * 2]! - creature.uv[ia * 2]!) * (creature.uv[ic * 2 + 1]! - creature.uv[ia * 2 + 1]!)
-            - (creature.uv[ic * 2]! - creature.uv[ia * 2]!) * (creature.uv[ib * 2 + 1]! - creature.uv[ia * 2 + 1]!);
-        }
-        dominantUvWinding = area >= 0 ? 1 : -1;
       }
       shen = new Shen(creature, {
         lengthM: SIM_LENGTH_M,
@@ -388,7 +323,7 @@ self.onmessage = async (event: MessageEvent<Incoming>) => {
 
       transformVerticesInPlace(vertices);
       computeWeldedNormals(vertices, creature.index, creature.weld, normals);
-      computeWeldedTangents(vertices, normals, creature.uv, creature.index, uvWeld!, vertexUvWeight!, dominantUvWinding, tangents);
+      computeWeldedTangents(vertices, normals, creature.uv, creature.index, uvWeld!, tangents);
 
       const index = new Uint32Array(creature.index);
       const uv = new Float32Array(creature.uv);
@@ -443,7 +378,7 @@ self.onmessage = async (event: MessageEvent<Incoming>) => {
     shen.vertices(shen.position, vertices);
     transformVerticesInPlace(vertices);
     computeWeldedNormals(vertices, creature.index, creature.weld, normals);
-    computeWeldedTangents(vertices, normals, creature.uv, creature.index, uvWeld!, vertexUvWeight!, dominantUvWinding, tangents);
+    computeWeldedTangents(vertices, normals, creature.uv, creature.index, uvWeld!, tangents);
     self.postMessage(
       {
         type: 'frame',
@@ -481,7 +416,7 @@ self.onmessage = async (event: MessageEvent<Incoming>) => {
     shen.vertices(shen.position, vertices);
     transformVerticesInPlace(vertices);
     computeWeldedNormals(vertices, creature.index, creature.weld, normals);
-    computeWeldedTangents(vertices, normals, creature.uv, creature.index, uvWeld!, vertexUvWeight!, dominantUvWinding, tangents);
+    computeWeldedTangents(vertices, normals, creature.uv, creature.index, uvWeld!, tangents);
     self.postMessage(
       {
         type: 'frame',
