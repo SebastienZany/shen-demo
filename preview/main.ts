@@ -124,6 +124,8 @@ scene.add(targetMarker);
 // Normal map from the sculpture
 const normalMap = new THREE.TextureLoader().load('/data/carving.jpg');
 normalMap.flipY = false;
+normalMap.colorSpace = THREE.NoColorSpace;
+normalMap.anisotropy = 8;
 
 /** Neutral bright diffused studio dome PMREM so thin-film iridescence produces clean pastel abalone rainbows. */
 function createStudioEnvironment(targetRenderer: THREE.WebGLRenderer): THREE.Texture {

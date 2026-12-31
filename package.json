@@ -12,6 +12,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "node --test \"movement/test/*.test.ts\"",
+    "verify:atlas": "node scripts/verify_atlas.mjs",
     "types": "tsc --noEmit",
     "bench": "node movement/tools/speed.ts"
   },
