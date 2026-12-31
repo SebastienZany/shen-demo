@@ -41,6 +41,7 @@ const SIM_LENGTH_M = 4;
 
 let creature: Creature | undefined;
 let shen: Shen | undefined;
+let uvWeld: Uint32Array | undefined;
 let scale = 1;
 let centerX = 0;
 let centerY = 0;
@@ -273,6 +274,23 @@ self.onmessage = async (event: MessageEvent<Incoming>) => {
       if (!headRes.ok || !binRes.ok) throw new Error('Failed to fetch Shen creature data');
       const [head, bin] = await Promise.all([headRes.text(), binRes.arrayBuffer()]);
       creature = unpackCreature(head, bin);
+      // Build UV-aware weld map for tangents: welds vertices sharing both 3D weld
+      // and UV coordinate (internal limb-group splits), while keeping UV seam cuts separate
+      // so opposing +u tangents across a cut never cancel each other out.
+      {
+        const vCount = creature.weld.length;
+        uvWeld = new Uint32Array(vCount);
+        const map = new Map<string, number>();
+        for (let i = 0; i < vCount; i++) {
+          const key = `${creature.weld[i]}:${Math.round(creature.uv[i * 2]! * 1e6)},${Math.round(creature.uv[i * 2 + 1]! * 1e6)}`;
+          let canon = map.get(key);
+          if (canon === undefined) {
+            canon = i;
+            map.set(key, canon);
+          }
+          uvWeld[i] = canon;
+        }
+      }
       shen = new Shen(creature, {
         lengthM: SIM_LENGTH_M,
         seed: 1,
@@ -307,7 +325,7 @@ self.onmessage = async (event: MessageEvent<Incoming>) => {
 
       transformVerticesInPlace(vertices);
       computeWeldedNormals(vertices, creature.index, creature.weld, normals);
-      computeWeldedTangents(vertices, normals, creature.uv, creature.index, creature.weld, tangents);
+      computeWeldedTangents(vertices, normals, creature.uv, creature.index, uvWeld!, tangents);
 
       const index = new Uint32Array(creature.index);
       const uv = new Float32Array(creature.uv);
@@ -362,7 +380,7 @@ self.onmessage = async (event: MessageEvent<Incoming>) => {
     shen.vertices(shen.position, vertices);
     transformVerticesInPlace(vertices);
     computeWeldedNormals(vertices, creature.index, creature.weld, normals);
-    computeWeldedTangents(vertices, normals, creature.uv, creature.index, creature.weld, tangents);
+    computeWeldedTangents(vertices, normals, creature.uv, creature.index, uvWeld!, tangents);
     self.postMessage(
       {
         type: 'frame',
@@ -400,7 +418,7 @@ self.onmessage = async (event: MessageEvent<Incoming>) => {
     shen.vertices(shen.position, vertices);
     transformVerticesInPlace(vertices);
     computeWeldedNormals(vertices, creature.index, creature.weld, normals);
-    computeWeldedTangents(vertices, normals, creature.uv, creature.index, creature.weld, tangents);
+    computeWeldedTangents(vertices, normals, creature.uv, creature.index, uvWeld!, tangents);
     self.postMessage(
       {
         type: 'frame',
