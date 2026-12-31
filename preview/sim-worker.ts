@@ -258,58 +258,6 @@ self.onmessage = async (event: MessageEvent<Incoming>) => {
       const index = new Uint32Array(creature.index);
       const uv = new Float32Array(creature.uv);
       const weld = new Uint32Array(creature.weld);
-
-      // Compute per-vertex local eye coordinates (u, v in [-1, 1], mask in [0, 1]) from creature.eyes
-      // so skin shaders can render a crisp cuttlefish iris & W-pupil locked to both moving eyes.
-      const eyeData = new Float32Array((creature.position.length / 3) * 4);
-      for (const eye of creature.eyes) {
-        const pts = eye.point;
-        const along = eye.along;
-        let cx = 0, cy = 0, cz = 0, count = 0;
-        for (let k = 0; k < pts.length; k++) {
-          if (along[k]! <= 0.85) continue;
-          const p = pts[k]! * 3;
-          cx += vertices[p]!;
-          cy += vertices[p + 1]!;
-          cz += vertices[p + 2]!;
-          count++;
-        }
-        if (count === 0) continue;
-        cx /= count; cy /= count; cz /= count;
-        const lx = eye.looks[0]!, ly = eye.looks[1]!, lz = eye.looks[2]!;
-        let hx = lz, hy = 0, hz = -lx;
-        const hLen = Math.hypot(hx, hy, hz) || 1;
-        hx /= hLen; hz /= hLen;
-        let ux = ly * hz - lz * hy;
-        let uy = lz * hx - lx * hz;
-        let uz = lx * hy - ly * hx;
-        if (uy < 0) { ux = -ux; uy = -uy; uz = -uz; }
-        const uLen = Math.hypot(ux, uy, uz) || 1;
-        ux /= uLen; uy /= uLen; uz /= uLen;
-        let maxU = 1e-4, maxV = 1e-4;
-        for (let k = 0; k < pts.length; k++) {
-          if (along[k]! <= 0.85) continue;
-          const p = pts[k]! * 3;
-          const dx = vertices[p]! - cx, dy = vertices[p + 1]! - cy, dz = vertices[p + 2]! - cz;
-          maxU = Math.max(maxU, Math.abs(dx * hx + dy * hy + dz * hz));
-          maxV = Math.max(maxV, Math.abs(dx * ux + dy * uy + dz * uz));
-        }
-        for (let k = 0; k < pts.length; k++) {
-          const vIdx = pts[k]!;
-          const p = vIdx * 3;
-          const dx = vertices[p]! - cx, dy = vertices[p + 1]! - cy, dz = vertices[p + 2]! - cz;
-          const eu = (dx * hx + dy * hy + dz * hz) / maxU;
-          const ev = (dx * ux + dy * uy + dz * uz) / maxV;
-          const m = along[k]!;
-          if (m > eyeData[vIdx * 4 + 2]!) {
-            eyeData[vIdx * 4] = eu;
-            eyeData[vIdx * 4 + 1] = ev;
-            eyeData[vIdx * 4 + 2] = m;
-            eyeData[vIdx * 4 + 3] = 1;
-          }
-        }
-      }
-
       self.postMessage(
         {
           type: 'ready',
@@ -318,12 +266,11 @@ self.onmessage = async (event: MessageEvent<Incoming>) => {
           index,
           uv,
           weld,
-          eyeData,
           position: shen.position,
           heading: shen.heading,
           lengthM: shen.lengthM,
         },
-        [vertices.buffer, normals.buffer, index.buffer, uv.buffer, weld.buffer, eyeData.buffer],
+        [vertices.buffer, normals.buffer, index.buffer, uv.buffer, weld.buffer],
       );
     } catch (error) {
       self.postMessage({ type: 'error', message: error instanceof Error ? error.message : String(error) });
